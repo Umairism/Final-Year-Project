@@ -2,12 +2,21 @@
 Test script for Phone Sensor Integration
 Demonstrates dual-mode operation: IoT Device + Phone Sensors
 """
-import requests
 import json
+import os
 import time
 
-BASE_URL = "http://localhost:5000/api/v1"
+import pytest
+import requests
 
+pytestmark = pytest.mark.skipif(
+    os.getenv("HEALSENSE_RUN_LIVE_HTTP_TESTS") != "1",
+    reason="requires a running local backend; set HEALSENSE_RUN_LIVE_HTTP_TESTS=1 to run",
+)
+
+BASE_URL = os.getenv(
+    "HEALSENSE_TEST_BASE_URL", "http://localhost:5000/api/v1"
+)
 
 def print_section(title):
     print(f"\n{'='*70}")
