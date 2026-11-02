@@ -1,0 +1,129 @@
+name: CI
+
+"on":
+  push:
+    branches:
+      - security/production-access-control
+  pull_request:
+    branches:
+      - main
+      - security/production-access-control
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend tests (Python 3.11)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      TF_CPP_MIN_LOG_LEVEL: "2"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run backend tests
+        run: python -m pytest tests -q
+
+  web:
+    name: Web tests and build (Node 22)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend/web-app
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/web-app/package-lock.json
+
+      - name: Install web dependencies
+        run: npm ci
+
+      - name: Run web tests
+        run: npm test
+
+      - name: Run TypeScript check
+        run: npm exec -- tsc --noEmit
+
+      - name: Build web application
+        run: npm run build
+
+  docker:
+    name: API Docker image (build only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      API_IMAGE: healsense-api:ci-${{ github.sha }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Build API image
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: backend/Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: ${{ env.API_IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+          sbom: false
+
+      - name: Verify Gemini generateContent transport in image
+        run: |
+          docker run --rm --entrypoint python "$API_IMAGE" -c 'import importlib.util, pathlib; g=pathlib.Path(importlib.util.find_spec("api.services.gemini_service").origin); a=pathlib.Path(importlib.util.find_spec("api.app").origin); assert "generateContent" in g.read_text(encoding="utf-8"), "generateContent missing from Gemini service"; assert "gemini_transport=generateContent" in a.read_text(encoding="utf-8"), "generateContent startup transport log missing"; print("GENERATECONTENT_IMAGE_CHECK_OK"); print(g); print(a)'
+
+      - name: Verify Passlib and bcrypt in image
+        run: |
+          docker run --rm --entrypoint python "$API_IMAGE" -c 'from passlib.context import CryptContext; c=CryptContext(schemes=["bcrypt"]); h=c.hash("smoke-test"); assert c.verify("smoke-test", h); print("BCRYPT_SMOKE_OK")'
+
+      - name: Show built image identity
+        run: |
+          docker image inspect \
+            -f 'id={{.Id}} created={{.Created}} size={{.Size}} tags={{json .RepoTags}}' \
+            "$API_IMAGE"
