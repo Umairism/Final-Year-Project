@@ -150,8 +150,16 @@ async def patient_assistant(
         )
     except gemini_service.GeminiNotConfiguredError:
         raise HTTPException(503, detail={'error': 'gemini_not_configured', 'message': 'Gemini is not configured on the backend.'})
-    except gemini_service.GeminiUpstreamError:
-        raise HTTPException(502, detail={'error': 'gemini_upstream_error', 'message': 'Gemini upstream request failed.'})
+    except gemini_service.GeminiUpstreamError as exc:
+        raise HTTPException(
+            502,
+            detail={
+                'error': 'gemini_upstream_error',
+                'message': 'Gemini upstream request failed.',
+                'category': exc.category,
+                'retryable': exc.retryable,
+            },
+        )
     return PatientAssistantResponse(
         answer=answer,
         patient_id=payload.patient_id,

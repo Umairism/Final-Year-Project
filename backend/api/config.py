@@ -4,9 +4,10 @@ Handles environment variables and application settings
 """
 from pathlib import Path
 from functools import lru_cache
+import os
 from typing import Optional
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -77,7 +78,10 @@ class Settings(BaseSettings):
     # AI Engines (Optional)
     OPENAI_API_KEY: Optional[str] = None
     OPENAI_MODEL: str = "gpt-4o-mini"
-    GEMINI_API_KEY: Optional[str] = None
+    GEMINI_API_KEY: Optional[str] = Field(
+        default=None,
+        validation_alias=AliasChoices("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    )
     GEMINI_MODEL: str = "gemini-3.1-flash-lite"
     GEMINI_CONNECT_TIMEOUT_SECONDS: float = 10
     GEMINI_READ_TIMEOUT_SECONDS: float = 90
@@ -85,6 +89,9 @@ class Settings(BaseSettings):
     GEMINI_POOL_TIMEOUT_SECONDS: float = 10
     GEMINI_THINKING_LEVEL: str = "low"
     GEMINI_MIN_OUTPUT_TOKENS: int = 256
+    GEMINI_MAX_ATTEMPTS: int = 3
+    GEMINI_RETRY_BASE_DELAY_SECONDS: float = 0.75
+    GEMINI_RETRY_MAX_DELAY_SECONDS: float = 4.0
     
     # ML Model Paths
     MODEL_VERSION: str = "v1.0.2"  # Must match scripts/train_model.py MODEL_VERSION
@@ -117,6 +124,72 @@ class Settings(BaseSettings):
     
     # Logging
     LOG_LEVEL: str = "INFO"
+
+    @field_validator("GEMINI_API_KEY", mode="before")
+    @classmethod
+    def _normalize_gemini_key(cls, v):
+        if isinstance(v, str):
+            v = v.strip()
+            if not v:
+                v = None
+        if not v:
+            google_key = os.environ.get("GOOGLE_API_KEY", "").strip()
+            if google_key:
+                return google_key
+            return None
+        return v
+
+
+    @field_validator("GEMINI_MAX_ATTEMPTS", mode="before")
+    @classmethod
+    def _clamp_gemini_max_attempts(cls, v):
+        try:
+            val = int(v)
+            return max(1, min(5, val))
+        except (ValueError, TypeError):
+            return 3
+
+    @field_validator("GEMINI_RETRY_BASE_DELAY_SECONDS", mode="before")
+    @classmethod
+    def _clamp_gemini_base_delay(cls, v):
+        try:
+            val = float(v)
+            return max(0.0, val)
+        except (ValueError, TypeError):
+            return 0.75
+
+    @field_validator("GEMINI_RETRY_MAX_DELAY_SECONDS", mode="before")
+    @classmethod
+    def _clamp_gemini_max_delay(cls, v):
+        try:
+            val = float(v)
+            return max(0.0, val)
+        except (ValueError, TypeError):
+            return 4.0
+
+    @model_validator(mode="after")
+    def _validate_gemini_retry_delays(self):
+        if self.GEMINI_RETRY_MAX_DELAY_SECONDS < self.GEMINI_RETRY_BASE_DELAY_SECONDS:
+            self.GEMINI_RETRY_MAX_DELAY_SECONDS = self.GEMINI_RETRY_BASE_DELAY_SECONDS
+        return self
+    def __init__(self, **values):
+        super().__init__(**values)
+        if not self.GEMINI_API_KEY:
+            self._gemini_key_source = "none"
+        elif "GOOGLE_API_KEY" in values and "GEMINI_API_KEY" not in values:
+            self._gemini_key_source = "GOOGLE_API_KEY_ALIAS"
+        elif "GEMINI_API_KEY" in values:
+            self._gemini_key_source = "GEMINI_API_KEY"
+        elif os.environ.get("GEMINI_API_KEY", "").strip():
+            self._gemini_key_source = "GEMINI_API_KEY"
+        elif os.environ.get("GOOGLE_API_KEY", "").strip():
+            self._gemini_key_source = "GOOGLE_API_KEY_ALIAS"
+        else:
+            self._gemini_key_source = "GEMINI_API_KEY"
+
+    @property
+    def gemini_key_source(self) -> str:
+        return getattr(self, "_gemini_key_source", None) or "none"
 
 
 @lru_cache()

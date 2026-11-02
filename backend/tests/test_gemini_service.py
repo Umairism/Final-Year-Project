@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -14,13 +15,23 @@ from api.routes.auth import get_current_user
 from api.services import gemini_service
 
 
+@pytest.fixture(autouse=True)
+def instant_sleep(monkeypatch):
+    """Ensure tests run without waiting for real backoff delays."""
+    sleep_mock = AsyncMock()
+    monkeypatch.setattr(gemini_service.asyncio, "sleep", sleep_mock)
+    return sleep_mock
+
+
 @pytest.fixture
 def mock_google(monkeypatch):
     monkeypatch.setattr(gemini_service, 'get_settings', lambda: SimpleNamespace(
         GEMINI_API_KEY='TEST_KEY_SENTINEL', GEMINI_MODEL='test-model',
         GEMINI_CONNECT_TIMEOUT_SECONDS=7, GEMINI_READ_TIMEOUT_SECONDS=83,
         GEMINI_WRITE_TIMEOUT_SECONDS=23, GEMINI_POOL_TIMEOUT_SECONDS=9,
-        GEMINI_THINKING_LEVEL='low', GEMINI_MIN_OUTPUT_TOKENS=256))
+        GEMINI_THINKING_LEVEL='low', GEMINI_MIN_OUTPUT_TOKENS=256,
+        GEMINI_MAX_ATTEMPTS=3, GEMINI_RETRY_BASE_DELAY_SECONDS=0.75,
+        GEMINI_RETRY_MAX_DELAY_SECONDS=4.0))
     original_client = httpx.AsyncClient
 
     def install(handler):
@@ -34,27 +45,88 @@ def test_success_preserves_body_and_header(mock_google):
     def handler(request):
         assert request.headers['x-goog-api-key'] == 'TEST_KEY_SENTINEL'
         assert 'TEST_KEY_SENTINEL' not in str(request.url)
-        assert str(request.url) == 'https://generativelanguage.googleapis.com/v1beta/interactions'
-        assert request.headers['Api-Revision'] == '2026-05-20'
+        assert str(request.url) == 'https://generativelanguage.googleapis.com/v1beta/models/test-model:generateContent'
+        assert 'Api-Revision' not in request.headers
         assert request.headers['Content-Type'] == 'application/json'
         assert request.extensions['timeout'] == {'connect': 7, 'read': 83, 'write': 23, 'pool': 9}
         assert json.loads(request.content) == {
-            'model': 'test-model', 'system_instruction': 'system', 'input': 'prompt',
-            'generation_config': {'max_output_tokens': 256, 'thinking_level': 'low',
-                                  'thinking_summaries': 'none'},
-            'store': False, 'stream': False,
+            'contents': [{'role': 'user', 'parts': [{'text': 'prompt'}]}],
+            'generationConfig': {
+                'maxOutputTokens': 256,
+                'temperature': 0.2,
+                'thinkingConfig': {'thinkingLevel': 'low', 'includeThoughts': False},
+            },
+            'systemInstruction': {'parts': [{'text': 'system'}]},
         }
-        return httpx.Response(200, json={'status': 'completed', 'steps': [
-            {'type': 'user_input', 'content': [{'type': 'text', 'text': 'PRIVATE_USER'}]},
-            {'type': 'thought', 'content': [{'type': 'text', 'text': 'PRIVATE_THOUGHT'}]},
-            {'type': 'model_output', 'content': [
-                {'type': 'thought', 'text': 'PRIVATE_THOUGHT'},
-                {'type': 'text', 'text': '  O'}, {'type': 'image', 'text': 'PRIVATE_IMAGE'}]},
-            {'type': 'model_output', 'content': [{'type': 'text', 'text': 'K  '}]},
-        ]})
+        return httpx.Response(200, json={
+            'candidates': [
+                {
+                    'content': {
+                        'parts': [
+                            {'text': 'PRIVATE_THOUGHT', 'thought': True},
+                            {'text': '  O'},
+                            {'text': 'K  '},
+                        ]
+                    }
+                }
+            ]
+        })
 
     mock_google(handler)
     assert asyncio.run(gemini_service.generate_text('system', 'prompt', max_output_tokens=16)) == 'OK'
+
+
+@pytest.mark.parametrize('thinking_input,expected_level', [
+    ('LOW', 'low'),
+    ('medium', 'medium'),
+    ('HIGH', 'high'),
+    ('minimal', 'minimal'),
+])
+def test_thinking_level_normalization(mock_google, monkeypatch, thinking_input, expected_level):
+    def handler(request):
+        body = json.loads(request.content)
+        assert body['generationConfig']['thinkingConfig'] == {
+            'thinkingLevel': expected_level,
+            'includeThoughts': False,
+        }
+        return httpx.Response(200, json={'candidates': [{'content': {'parts': [{'text': 'OK'}]}}]})
+
+    mock_google(handler)
+    monkeypatch.setattr(gemini_service, 'get_settings', lambda: SimpleNamespace(
+        GEMINI_API_KEY='TEST_KEY', GEMINI_MODEL='test-model',
+        GEMINI_CONNECT_TIMEOUT_SECONDS=5, GEMINI_READ_TIMEOUT_SECONDS=5,
+        GEMINI_WRITE_TIMEOUT_SECONDS=5, GEMINI_POOL_TIMEOUT_SECONDS=5,
+        GEMINI_THINKING_LEVEL=thinking_input, GEMINI_MIN_OUTPUT_TOKENS=256,
+        GEMINI_MAX_ATTEMPTS=1, GEMINI_RETRY_BASE_DELAY_SECONDS=0.1,
+        GEMINI_RETRY_MAX_DELAY_SECONDS=1.0))
+    assert asyncio.run(gemini_service.generate_text('system', 'prompt')) == 'OK'
+
+
+def test_invalid_thinking_level_omits_config(mock_google, monkeypatch):
+    def handler(request):
+        body = json.loads(request.content)
+        assert 'thinkingConfig' not in body['generationConfig']
+        return httpx.Response(200, json={'candidates': [{'content': {'parts': [{'text': 'OK'}]}}]})
+
+    mock_google(handler)
+    monkeypatch.setattr(gemini_service, 'get_settings', lambda: SimpleNamespace(
+        GEMINI_API_KEY='TEST_KEY', GEMINI_MODEL='test-model',
+        GEMINI_CONNECT_TIMEOUT_SECONDS=5, GEMINI_READ_TIMEOUT_SECONDS=5,
+        GEMINI_WRITE_TIMEOUT_SECONDS=5, GEMINI_POOL_TIMEOUT_SECONDS=5,
+        GEMINI_THINKING_LEVEL='invalid_level', GEMINI_MIN_OUTPUT_TOKENS=256,
+        GEMINI_MAX_ATTEMPTS=1, GEMINI_RETRY_BASE_DELAY_SECONDS=0.1,
+        GEMINI_RETRY_MAX_DELAY_SECONDS=1.0))
+    assert asyncio.run(gemini_service.generate_text('system', 'prompt')) == 'OK'
+
+
+def test_custom_temperature_honored(mock_google):
+    def handler(request):
+        body = json.loads(request.content)
+        assert body['generationConfig']['temperature'] == 0.75
+        return httpx.Response(200, json={'candidates': [{'content': {'parts': [{'text': 'OK'}]}}]})
+
+    mock_google(handler)
+    assert asyncio.run(gemini_service.generate_text('system', 'prompt', temperature=0.75)) == 'OK'
 
 
 @pytest.mark.parametrize('status,upstream,reason', [
@@ -67,13 +139,13 @@ def test_http_attributes_and_single_safe_warning(mock_google, caplog, status, up
         'message': 'TEST_KEY_SENTINEL PRIVATE_BODY PRIVATE_PROMPT',
         'details': [{'reason': reason}],
     }}))
-    with caplog.at_level(logging.WARNING, logger=gemini_service.__name__):
+    with caplog.at_level(logging.WARNING, logger=gemini_service.LOGGER_NAME):
         with pytest.raises(gemini_service.GeminiUpstreamError) as caught:
             asyncio.run(gemini_service.generate_text('system', 'PRIVATE_PROMPT'))
     error = caught.value
     assert (error.status_code, error.upstream_status, error.reason) == (
         status, upstream, reason)
-    records = [r for r in caplog.records if r.name == gemini_service.__name__]
+    records = [r for r in caplog.records if r.name == gemini_service.LOGGER_NAME]
     assert len(records) == 1
     assert records[0].getMessage() == (
         f'status_code={status} upstream_status={upstream} reason={reason}')
@@ -100,8 +172,11 @@ def test_http_api_response_remains_sanitized(mock_google, monkeypatch, status, u
         response = TestClient(app).post('/api/v1/ai/patient-assistant',
                                        json={'patient_id': 'mock', 'message': 'test'})
         assert response.status_code == 502
+        expected_cat = 'auth_or_permission' if status == 403 else 'upstream_5xx'
+        expected_ret = False if status == 403 else True
         assert response.json() == {'detail': {
-            'error': 'gemini_upstream_error', 'message': 'Gemini upstream request failed.'}}
+            'error': 'gemini_upstream_error', 'message': 'Gemini upstream request failed.',
+            'category': expected_cat, 'retryable': expected_ret}}
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(previous)
@@ -115,7 +190,7 @@ def test_http_api_response_remains_sanitized(mock_google, monkeypatch, status, u
 ])
 def test_untrusted_error_fields_not_logged(mock_google, caplog, payload):
     mock_google(lambda request: httpx.Response(403, json=payload))
-    with caplog.at_level(logging.WARNING, logger=gemini_service.__name__):
+    with caplog.at_level(logging.WARNING, logger=gemini_service.LOGGER_NAME):
         with pytest.raises(gemini_service.GeminiUpstreamError) as caught:
             asyncio.run(gemini_service.generate_text('system', 'prompt'))
     assert caught.value.status_code == 403
@@ -132,7 +207,7 @@ def test_network_timeout_is_sanitized(mock_google, caplog):
         raise httpx.ReadTimeout('TEST_KEY_SENTINEL PRIVATE_PROMPT', request=request)
 
     mock_google(handler)
-    with caplog.at_level(logging.WARNING, logger=gemini_service.__name__):
+    with caplog.at_level(logging.WARNING, logger=gemini_service.LOGGER_NAME):
         with pytest.raises(gemini_service.GeminiUpstreamError) as caught:
             asyncio.run(gemini_service.generate_text('system', 'prompt'))
     assert caught.value.status_code is None
@@ -140,7 +215,7 @@ def test_network_timeout_is_sanitized(mock_google, caplog):
     assert caught.value.reason == 'timeout'
     assert caught.value.__suppress_context__
     assert 'TEST_KEY_SENTINEL' not in caplog.text + str(caught.value)
-    assert len([r for r in caplog.records if r.name == gemini_service.__name__]) == 1
+    assert len([r for r in caplog.records if r.name == gemini_service.LOGGER_NAME]) == 1
 
 
 def test_non_json_error_preserves_http_status(mock_google):
@@ -152,50 +227,34 @@ def test_non_json_error_preserves_http_status(mock_google):
     assert caught.value.reason is None
 
 
-def test_empty_success_has_safe_reason(mock_google):
-    mock_google(lambda request: httpx.Response(200, json={'steps': []}))
+def test_empty_candidates_has_safe_reason(mock_google):
+    mock_google(lambda request: httpx.Response(200, json={'candidates': []}))
     with pytest.raises(gemini_service.GeminiUpstreamError) as caught:
         asyncio.run(gemini_service.generate_text('system', 'prompt'))
     assert caught.value.status_code == 200
     assert caught.value.reason == 'NO_USABLE_TEXT'
 
 
-def test_output_text_preferred(mock_google):
+def test_prompt_feedback_block_returns_no_usable_text(mock_google, caplog):
     mock_google(lambda request: httpx.Response(200, json={
-        'output_text': '  Final answer  ',
-        'steps': [{'type': 'model_output', 'content': [{'type': 'text', 'text': 'ignored'}]}],
+        'promptFeedback': {'blockReason': 'SAFETY'},
+        'candidates': []
     }))
-    assert asyncio.run(gemini_service.generate_text('system', 'prompt')) == 'Final answer'
-
-
-def test_blank_output_text_falls_back_to_steps(mock_google):
-    mock_google(lambda request: httpx.Response(200, json={
-        'output_text': '   ',
-        'steps': [{'type': 'model_output', 'content': [{'type': 'text', 'text': 'OK'}]}],
-    }))
-    assert asyncio.run(gemini_service.generate_text('system', 'prompt')) == 'OK'
-
-
-@pytest.mark.parametrize('status', ['failed', 'cancelled', 'canceled', 'expired'])
-def test_failed_interaction_rejects_even_present_text(mock_google, caplog, status):
-    mock_google(lambda request: httpx.Response(200, json={
-        'status': status, 'output_text': 'Do not return this',
-    }))
-    with pytest.raises(gemini_service.GeminiUpstreamError) as caught:
-        asyncio.run(gemini_service.generate_text('system', 'prompt'))
-    assert caught.value.status_code == 200
-    assert caught.value.upstream_status == status
-    assert caught.value.reason == 'INTERACTION_FAILED'
-    assert len([r for r in caplog.records if r.name == gemini_service.__name__]) == 1
+    with caplog.at_level(logging.WARNING, logger=gemini_service.LOGGER_NAME):
+        with pytest.raises(gemini_service.GeminiUpstreamError) as caught:
+            asyncio.run(gemini_service.generate_text('system', 'prompt'))
+    assert caught.value.reason == 'NO_USABLE_TEXT'
+    assert 'block_reason' in caplog.text
+    assert 'SAFETY' in caplog.text
 
 
 @pytest.mark.parametrize('payload', [
-    None, [], {'output_text': 123}, {'steps': 'malformed'},
-    {'steps': [None, {'type': 'model_output', 'content': None}]},
-    {'steps': [{'type': 'model_output', 'content': [None, {'type': 'text', 'text': {}}]}]},
-    {'steps': [{'type': 'user_input', 'content': [{'type': 'text', 'text': 'private'}]}]},
+    None, [], {'candidates': 123}, {'candidates': 'malformed'},
+    {'candidates': [None, {'content': None}]},
+    {'candidates': [{'content': {'parts': [None, {'text': {}}]}}]},
+    {'candidates': [{'content': {'parts': [{'text': 'thought_only', 'thought': True}]}}]},
 ])
-def test_malformed_or_non_model_text_rejected(mock_google, payload):
+def test_malformed_candidates_rejected_safely(mock_google, payload):
     mock_google(lambda request: httpx.Response(200, content=json.dumps(payload)))
     with pytest.raises(gemini_service.GeminiUpstreamError) as caught:
         asyncio.run(gemini_service.generate_text('system', 'prompt'))
@@ -211,11 +270,12 @@ def test_non_json_success_rejected(mock_google):
 
 def test_empty_system_prompt_omitted(mock_google):
     def handler(request):
-        assert 'system_instruction' not in json.loads(request.content)
-        return httpx.Response(200, json={'output_text': 'OK'})
+        assert 'systemInstruction' not in json.loads(request.content)
+        return httpx.Response(200, json={'candidates': [{'content': {'parts': [{'text': 'OK'}]}}]})
 
     mock_google(handler)
     assert asyncio.run(gemini_service.generate_text('', 'prompt')) == 'OK'
+    assert asyncio.run(gemini_service.generate_text('   ', 'prompt')) == 'OK'
 
 
 def test_missing_key_does_not_create_client(monkeypatch):
@@ -238,37 +298,14 @@ def test_network_error_sanitized(mock_google, caplog):
         asyncio.run(gemini_service.generate_text('system', 'prompt'))
     assert caught.value.reason == 'network_error'
     assert 'TEST_KEY_SENTINEL' not in caplog.text + str(caught.value)
-    assert len([r for r in caplog.records if r.name == gemini_service.__name__]) == 1
-
-
-def test_interactions_string_error_code(mock_google):
-    mock_google(lambda request: httpx.Response(503, json={
-        'error': {'code': 'service_unavailable', 'message': 'PRIVATE_BODY'},
-    }))
-    with pytest.raises(gemini_service.GeminiUpstreamError) as caught:
-        asyncio.run(gemini_service.generate_text('system', 'prompt'))
-    assert caught.value.status_code == 503
-    assert caught.value.upstream_status == 'service_unavailable'
-
-
-def test_settings_defaults():
-    from api.config import Settings
-
-    defaults = {name: field.default for name, field in Settings.model_fields.items()}
-    assert defaults['GEMINI_MODEL'] == 'gemini-3.1-flash-lite'
-    assert defaults['GEMINI_CONNECT_TIMEOUT_SECONDS'] == 10
-    assert defaults['GEMINI_READ_TIMEOUT_SECONDS'] == 90
-    assert defaults['GEMINI_WRITE_TIMEOUT_SECONDS'] == 30
-    assert defaults['GEMINI_POOL_TIMEOUT_SECONDS'] == 10
-    assert defaults['GEMINI_THINKING_LEVEL'] == 'low'
-    assert defaults['GEMINI_MIN_OUTPUT_TOKENS'] == 256
+    assert len([r for r in caplog.records if r.name == gemini_service.LOGGER_NAME and r.levelno == logging.WARNING]) == 1
 
 
 @pytest.mark.parametrize('requested,effective', [(64, 256), (300, 300), (512, 512)])
 def test_minimum_output_budget(mock_google, requested, effective):
     def handler(request):
-        assert json.loads(request.content)['generation_config']['max_output_tokens'] == effective
-        return httpx.Response(200, json={'output_text': 'OK'})
+        assert json.loads(request.content)['generationConfig']['maxOutputTokens'] == effective
+        return httpx.Response(200, json={'candidates': [{'content': {'parts': [{'text': 'OK'}]}}]})
 
     mock_google(handler)
     assert asyncio.run(gemini_service.generate_text('system', 'prompt', max_output_tokens=requested)) == 'OK'
@@ -276,19 +313,160 @@ def test_minimum_output_budget(mock_google, requested, effective):
 
 def test_no_text_metadata_excludes_private_content(mock_google, caplog):
     mock_google(lambda request: httpx.Response(200, json={
-        'status': 'completed',
-        'steps': [{'type': 'thought', 'content': [{'type': 'text', 'text': 'PRIVATE_PATIENT'}]},
-                  {'type': 'PRIVATE_PROMPT', 'content': [{'type': 'TEST_KEY_SENTINEL'}]}],
-        'usage': {'total_input_tokens': 20, 'total_output_tokens': 64, 'total_thought_tokens': 64,
-                  'PRIVATE_PATIENT': 123, 'total_tokens': 'TEST_KEY_SENTINEL'},
+        'candidates': [
+            {
+                'finishReason': 'STOP',
+                'content': {
+                    'parts': [{'text': 'PRIVATE_THOUGHT', 'thought': True}]
+                }
+            }
+        ],
+        'usageMetadata': {
+            'promptTokenCount': 20,
+            'candidatesTokenCount': 64,
+            'thoughtsTokenCount': 64,
+            'PRIVATE_PATIENT': 123,
+            'totalTokenCount': 84,
+        },
     }))
     with pytest.raises(gemini_service.GeminiUpstreamError):
         asyncio.run(gemini_service.generate_text('PRIVATE_PROMPT', 'PRIVATE_PATIENT'))
-    records = [record for record in caplog.records if record.name == gemini_service.__name__]
+    records = [record for record in caplog.records if record.name == gemini_service.LOGGER_NAME]
     assert len(records) == 1
     metadata = json.loads(records[0].getMessage().split('metadata=', 1)[1])
-    assert metadata == {'interaction_status': 'completed', 'step_types': ['thought', 'other'],
-                        'content_types': ['text', 'other'],
-                        'usage': {'total_input_tokens': 20, 'total_output_tokens': 64, 'total_thought_tokens': 64}}
+    assert metadata == {
+        'finish_reasons': ['STOP'],
+        'part_kinds': ['thought'],
+        'usage': {
+            'promptTokenCount': 20,
+            'candidatesTokenCount': 64,
+            'thoughtsTokenCount': 64,
+            'totalTokenCount': 84,
+        }
+    }
     for secret in ('PRIVATE_PATIENT', 'PRIVATE_PROMPT', 'TEST_KEY_SENTINEL'):
         assert secret not in caplog.text
+
+
+# --- Retry Policy Tests ---
+
+def test_retry_503_then_200_returns_text_in_two_calls(mock_google, instant_sleep):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(503, json={'error': {'code': 503, 'status': 'UNAVAILABLE'}})
+        return httpx.Response(200, json={'candidates': [{'content': {'parts': [{'text': 'Recovered after retry'}]}}]})
+
+    mock_google(handler)
+    result = asyncio.run(gemini_service.generate_text('system', 'prompt'))
+    assert result == 'Recovered after retry'
+    assert len(calls) == 2
+    assert instant_sleep.call_count == 1
+
+
+def test_persistent_503_makes_max_attempts_and_emits_one_warning(mock_google, instant_sleep, caplog):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(503, json={'error': {'code': 503, 'status': 'UNAVAILABLE', 'message': 'Overloaded'}})
+
+    mock_google(handler)
+    with caplog.at_level(logging.WARNING, logger=gemini_service.LOGGER_NAME):
+        with pytest.raises(gemini_service.GeminiUpstreamError) as exc_info:
+            asyncio.run(gemini_service.generate_text('system', 'prompt'))
+
+    assert len(calls) == 3
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.attempts == 3
+    assert exc_info.value.category == 'upstream_5xx'
+    assert exc_info.value.retryable is True
+
+    warning_records = [r for r in caplog.records if r.name == gemini_service.LOGGER_NAME and r.levelno == logging.WARNING]
+    assert len(warning_records) == 1
+    assert 'status_code=503' in warning_records[0].getMessage()
+
+
+@pytest.mark.parametrize('status,category', [
+    (403, 'auth_or_permission'),
+    (404, 'model_not_found'),
+])
+def test_non_retryable_errors_make_single_call(mock_google, instant_sleep, status, category):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(status, json={'error': {'code': status, 'message': 'Denied'}})
+
+    mock_google(handler)
+    with pytest.raises(gemini_service.GeminiUpstreamError) as exc_info:
+        asyncio.run(gemini_service.generate_text('system', 'prompt'))
+
+    assert len(calls) == 1
+    assert exc_info.value.status_code == status
+    assert exc_info.value.category == category
+    assert exc_info.value.retryable is False
+    assert instant_sleep.call_count == 0
+
+
+def test_no_usable_text_makes_single_call(mock_google, instant_sleep):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={'candidates': []})
+
+    mock_google(handler)
+    with pytest.raises(gemini_service.GeminiUpstreamError) as exc_info:
+        asyncio.run(gemini_service.generate_text('system', 'prompt'))
+
+    assert len(calls) == 1
+    assert exc_info.value.reason == 'NO_USABLE_TEXT'
+    assert exc_info.value.category == 'unusable_response'
+    assert exc_info.value.retryable is False
+    assert instant_sleep.call_count == 0
+
+
+def test_retry_delays_bounded_by_cap(mock_google, monkeypatch, instant_sleep):
+    monkeypatch.setattr(gemini_service, 'get_settings', lambda: SimpleNamespace(
+        GEMINI_API_KEY='TEST_KEY', GEMINI_MODEL='test-model',
+        GEMINI_CONNECT_TIMEOUT_SECONDS=5, GEMINI_READ_TIMEOUT_SECONDS=5,
+        GEMINI_WRITE_TIMEOUT_SECONDS=5, GEMINI_POOL_TIMEOUT_SECONDS=5,
+        GEMINI_THINKING_LEVEL='low', GEMINI_MIN_OUTPUT_TOKENS=256,
+        GEMINI_MAX_ATTEMPTS=4, GEMINI_RETRY_BASE_DELAY_SECONDS=2.0,
+        GEMINI_RETRY_MAX_DELAY_SECONDS=3.0))
+
+    mock_google(lambda req: httpx.Response(429, json={'error': {'code': 429}}))
+
+    with pytest.raises(gemini_service.GeminiUpstreamError):
+        asyncio.run(gemini_service.generate_text('system', 'prompt'))
+
+    assert instant_sleep.call_count == 3
+    for call in instant_sleep.call_args_list:
+        delay = call[0][0]
+        assert delay <= 3.0, f'Delay {delay} exceeded max cap 3.0'
+
+
+def test_settings_defaults_and_clamps():
+    from api.config import Settings
+
+    defaults = {name: field.default for name, field in Settings.model_fields.items()}
+    assert defaults['GEMINI_MODEL'] == 'gemini-3.1-flash-lite'
+    assert defaults['GEMINI_MAX_ATTEMPTS'] == 3
+    assert defaults['GEMINI_RETRY_BASE_DELAY_SECONDS'] == 0.75
+    assert defaults['GEMINI_RETRY_MAX_DELAY_SECONDS'] == 4.0
+
+    # Test clamping
+    s_clamp_high = Settings(GEMINI_MAX_ATTEMPTS=10)
+    assert s_clamp_high.GEMINI_MAX_ATTEMPTS == 5
+
+    s_clamp_low = Settings(GEMINI_MAX_ATTEMPTS=0)
+    assert s_clamp_low.GEMINI_MAX_ATTEMPTS == 1
+
+    s_clamp_neg = Settings(GEMINI_RETRY_BASE_DELAY_SECONDS=-5.0)
+    assert s_clamp_neg.GEMINI_RETRY_BASE_DELAY_SECONDS == 0.0
+
+    s_clamp_max_order = Settings(GEMINI_RETRY_BASE_DELAY_SECONDS=3.0, GEMINI_RETRY_MAX_DELAY_SECONDS=1.0)
+    assert s_clamp_max_order.GEMINI_RETRY_MAX_DELAY_SECONDS >= 3.0

@@ -138,13 +138,41 @@ export interface FusionRiskResponse { fused_decision?: { final_risk_level: strin
 
 export const getAiErrorMessage = (error: unknown): string => {
   const typed = error as { status?: number; detail?: unknown } | null;
-  const detail = typed?.detail as { error?: string } | string | undefined;
-  const code = typeof detail === 'object' && detail ? detail.error : undefined;
-  if (typed?.status === 404 || code === 'patient_not_found') return 'Patient profile was not found.';
-  if (typed?.status === 409 || code === 'no_vitals') return 'No readings are available for this patient yet.';
-  if (typed?.status === 503 || code === 'gemini_not_configured') return 'Gemini is not configured for this backend.';
-  if (typed?.status === 502 || code === 'gemini_upstream_error') return 'Gemini is temporarily unavailable. Please retry.';
-  if (typed?.status === 422) return 'Please enter a valid question.';
+  const detail = typed?.detail as { error?: string; category?: string; retryable?: boolean } | string | undefined;
+  const detailObj = typeof detail === 'object' && detail ? detail : undefined;
+  const code = detailObj?.error;
+  const category = detailObj?.category;
+
+  if (typed?.status === 404 || code === 'patient_not_found') {
+    return 'Patient profile was not found.';
+  }
+  if (typed?.status === 409 || code === 'no_vitals') {
+    return 'No readings are available for this patient yet.';
+  }
+  if (typed?.status === 503 || code === 'gemini_not_configured') {
+    return 'AI assistant is not configured on this backend.';
+  }
+  if (category === 'auth_or_permission') {
+    return 'AI assistant configuration or authorisation problem. Please contact your administrator.';
+  }
+  if (category === 'quota_or_rate_limit') {
+    return 'AI assistant quota exceeded. Please wait a moment and retry.';
+  }
+  if (category === 'model_not_found') {
+    return 'AI assistant model configuration problem. Please contact your administrator.';
+  }
+  if (category === 'timeout' || category === 'network_error' || category === 'upstream_5xx') {
+    return 'AI assistant is temporarily unavailable. Please retry.';
+  }
+  if (category === 'unusable_response') {
+    return 'AI assistant returned an unusable response. Please retry.';
+  }
+  if (typed?.status === 502 || code === 'gemini_upstream_error') {
+    return 'AI assistant is temporarily unavailable. Please retry.';
+  }
+  if (typed?.status === 422) {
+    return 'Please enter a valid question.';
+  }
   return 'Cannot reach the HealSense backend.';
 };
 

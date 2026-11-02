@@ -34,6 +34,14 @@ async def lifespan(app: FastAPI):
     logger.info("🚀 Starting HealSense API...")
     logger.info(f"Environment: {settings.ENV}")
     logger.info(f"Debug Mode: {settings.DEBUG}")
+    current_settings = get_settings()
+    configured_str = str(bool(current_settings.GEMINI_API_KEY)).lower()
+    logger.info(
+        f"gemini_configured={configured_str}, "
+        f"gemini_model={current_settings.GEMINI_MODEL}, "
+        f"gemini_key_source={current_settings.gemini_key_source}, "
+        f"gemini_transport=generateContent"
+    )
     
     # Initialize PredictionService
     try:
