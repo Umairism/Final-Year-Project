@@ -318,6 +318,18 @@ Configuration is managed through environment variables in the .env file. Key set
 
 **MODEL_VERSION**: Current model version in use
 
+The shipped model is `v1.2.0`. It was trained on hourly observations and
+expects 48 hourly buckets of context to create a 24-step, 10-channel input
+(five scaled vital values plus five measurement-age channels). ESP32 telemetry
+is still stored at its original cadence; only completed hourly buckets are
+passed to the LSTM. Heart rate, SpO₂, and temperature are averaged per hour,
+blood pressure uses the latest available measurement, and empty hours are
+retained for the staleness channels. Deterministic safety rules continue to run
+on each incoming reading.
+
+The v1.2.0 labels are rules-derived proxy labels, not clinical outcomes. The
+model is intended for research/demo validation and is not a diagnostic tool.
+
 ### Alert Configuration
 
 **ALERT_THRESHOLDS**: JSON object defining alert thresholds for each vital

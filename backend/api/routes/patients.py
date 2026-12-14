@@ -30,7 +30,7 @@ from api.models.database import (
     DeviceType,
 )
 from api.services.realtime import realtime_manager
-from api.services.prediction_service import prediction_service
+from api.services.hourly_aggregation_service import hourly_aggregation_service
 from api.services.fusion_engine import fusion_engine
 from api.services.telemetry_service import telemetry_service
 
@@ -190,30 +190,8 @@ async def get_fusion_risk(patient_id: str, db: Session = Depends(get_db)):
     # 4. Layer 2: Deterministic Rules
     deterministic_output = fusion_engine.evaluate_deterministic_rules(features)
     
-    # 5. Layer 3: ML Model Prediction (fetch the model's history sequence)
-    vitals_history_records = (
-        db.query(VitalSigns)
-        .filter(VitalSigns.patient_id == patient_id)
-        .order_by(VitalSigns.timestamp.desc())
-        .limit(prediction_service.sequence_length)
-        .all()
-    )
-    
-    ml_prediction = None
-    if len(vitals_history_records) >= prediction_service.sequence_length:
-        vitals_history = [
-            {
-                "heart_rate": v.heart_rate,
-                "spo2": v.spo2,
-                "temperature": v.temperature,
-                # Preserve None so prediction_service imputes training medians
-                # and missing indicators; never fabricate BP.
-                "systolic_bp": v.systolic_bp,
-                "diastolic_bp": v.diastolic_bp
-            }
-            for v in reversed(vitals_history_records)
-        ]
-        ml_prediction = prediction_service.predict_risk(vitals_history)
+    # 5. Layer 3: use the latest prediction computed from completed hourly buckets.
+    ml_prediction = hourly_aggregation_service.get_latest_prediction(db, patient_id)
         
     # 6. Layer 4: Pure Code Fusion
     fusion_result = fusion_engine.fuse_risk(deterministic_output, ml_prediction)
@@ -386,28 +364,9 @@ async def create_vitals_from_phone(
     db.commit()
     db.refresh(db_vitals)
 
-    # Secondary Layer: LSTM Prediction
-    vitals_history_records = (
-        db.query(VitalSigns)
-        .filter(VitalSigns.patient_id == patient_id)
-        .order_by(VitalSigns.timestamp.desc())
-        .limit(prediction_service.sequence_length)
-        .all()
-    )
-    vitals_history = [
-        {
-            "heart_rate": v.heart_rate,
-            "spo2": v.spo2,
-            "temperature": v.temperature,
-            # Preserve None so prediction_service imputes training medians
-            # and missing indicators; never fabricate BP.
-            "systolic_bp": v.systolic_bp,
-            "diastolic_bp": v.diastolic_bp
-        }
-        for v in reversed(vitals_history_records)
-    ]
-    
-    prediction = prediction_service.predict_risk(vitals_history)
+    # Phone observations do not form hourly ESP32 model input; expose the latest
+    # completed hourly model result instead of passing raw phone rows to the LSTM.
+    prediction = hourly_aggregation_service.get_latest_prediction(db, patient_id)
     ai_analysis = None
     if prediction:
         db_vitals.prediction_confidence = prediction["probability"]

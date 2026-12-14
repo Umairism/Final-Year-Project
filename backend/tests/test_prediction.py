@@ -19,8 +19,8 @@ def run_test():
     
     print("\nTesting Inference...")
     vitals = []
-    # Create 60 mock readings to pass sequence_length=60
-    for i in range(60):
+    # Build exactly the hourly context required by the loaded artifact.
+    for i in range(prediction_service.history_hours_required):
         vitals.append({
             "heart_rate": 80.0 + (i % 5),
             "spo2": 98.0,
@@ -29,6 +29,10 @@ def run_test():
             "diastolic_bp": 80.0
         })
         
+    if prediction_service.predict_risk(vitals[:-1]) is not None:
+        print("FAIL: Prediction ran before the required hourly context was available.")
+        return
+
     prediction = prediction_service.predict_risk(vitals)
     if prediction:
         print("SUCCESS: Prediction generated!")

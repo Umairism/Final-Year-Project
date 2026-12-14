@@ -1,7 +1,7 @@
 """  
 SQLAlchemy database models for HealSense
 """
-from sqlalchemy import Column, Integer, String, Float, DateTime, Boolean, ForeignKey, Enum as SQLEnum, JSON
+from sqlalchemy import Column, Integer, String, Float, DateTime, Boolean, ForeignKey, Enum as SQLEnum, JSON, UniqueConstraint
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
 from datetime import datetime
@@ -141,6 +141,30 @@ class VitalSigns(Base):
     # Relationships
     patient = relationship("Patient", back_populates="vital_signs")
     device = relationship("Device", back_populates="vital_readings")
+
+
+class HourlyVitalAggregate(Base):
+    """Completed hourly observations and predictions for the hourly LSTM."""
+    __tablename__ = "hourly_vital_aggregates"
+    __table_args__ = (
+        UniqueConstraint("device_id", "hour_start", name="uq_hourly_vitals_device_hour"),
+    )
+
+    id = Column(String, primary_key=True, index=True)
+    patient_id = Column(String, ForeignKey("patients.id"), nullable=False, index=True)
+    device_id = Column(String, ForeignKey("devices.device_id"), nullable=False, index=True)
+    hour_start = Column(DateTime, nullable=False, index=True)
+    heart_rate = Column(Float, nullable=True)
+    spo2 = Column(Float, nullable=True)
+    temperature = Column(Float, nullable=True)
+    systolic_bp = Column(Float, nullable=True)
+    diastolic_bp = Column(Float, nullable=True)
+    sample_count = Column(Integer, default=0, nullable=False)
+    is_complete = Column(Boolean, default=False, nullable=False)
+    prediction_result = Column(JSON, nullable=True)
+    prediction_attempted_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
 class Alert(Base):

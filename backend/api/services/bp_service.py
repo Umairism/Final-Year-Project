@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, status
@@ -42,6 +42,7 @@ from api.models.database.models import (
 from api.models.schemas import BpEntryRequest, BpEntryResponse, HealthStatus
 from api.services.fusion_engine import fusion_engine
 from api.services.prediction_service import prediction_service
+from api.services.hourly_aggregation_service import hourly_aggregation_service
 from api.services.realtime import realtime_manager
 
 logger = logging.getLogger(__name__)
@@ -189,7 +190,9 @@ class BpEntryService:
                 detail=f"Patient {patient_id} not found",
             )
 
-        measured_at = entry.measured_at or datetime.utcnow()
+        measured_at = entry.measured_at or datetime.now(timezone.utc).replace(tzinfo=None)
+        if measured_at.tzinfo is not None:
+            measured_at = measured_at.astimezone(timezone.utc).replace(tzinfo=None)
         window_start = measured_at - timedelta(minutes=entry.attach_window_minutes)
         db_bp_source = DBBpSource(entry.bp_source.value)
 
@@ -272,28 +275,26 @@ class BpEntryService:
         canonical = fusion_engine.create_canonical_feature_vector(patient, vital_row)
         deterministic = fusion_engine.evaluate_deterministic_rules(canonical)
 
-        history_rows = (
-            db.query(VitalSigns)
-            .filter(VitalSigns.patient_id == patient_id)
-            .order_by(VitalSigns.timestamp.desc())
-            .limit(60)
-            .all()
+        db.flush()
+        device = (
+            db.query(Device)
+            .filter(Device.device_id == vital_row.device_id)
+            .first()
+            if vital_row.device_id
+            else None
         )
-        history = [
-            {
-                "heart_rate": row.heart_rate,
-                "spo2": row.spo2,
-                "temperature": row.temperature,
-                # None is intentional: PredictionService imputes it with the
-                # training medians and flags it as missing. Substituting 120/80
-                # here would fabricate a normal reading.
-                "systolic_bp": row.systolic_bp,
-                "diastolic_bp": row.diastolic_bp,
-            }
-            for row in reversed(history_rows)
-        ]
-
-        ml_prediction = prediction_service.predict_risk(history)
+        ml_prediction = (
+            hourly_aggregation_service.process_completed_hours(
+                db=db,
+                device=device,
+                patient_id=patient_id,
+                through_time=datetime.now(timezone.utc).replace(tzinfo=None),
+                predictor=prediction_service,
+                changed_timestamp=vital_row.timestamp,
+            )
+            if device
+            else None
+        )
         fused = fusion_engine.fuse_risk(deterministic, ml_prediction)
 
         vital_row.status = _STATUS_MAP.get(fused["final_risk_level"], DBHealthStatus.NORMAL)

@@ -5,20 +5,20 @@ Handles device authentication, schema validation, persistence, prediction execut
 import uuid
 import logging
 import hashlib
-from datetime import datetime
-from typing import Dict, Any, Optional
+from datetime import datetime, timezone
+from typing import Optional
 from sqlalchemy.orm import Session
-from fastapi import HTTPException, status, Header, Depends
+from fastapi import HTTPException, status
 
-from api.models.database import Device, Patient, VitalSigns, get_db
+from api.models.database import Device, Patient, VitalSigns
 from api.models.database.models import BpSource as DBBpSource
 from api.models.schemas import (
     TelemetryPayload,
     TelemetryResponse,
-    BpSource,
     HealthStatus
 )
 from api.services.prediction_service import prediction_service
+from api.services.hourly_aggregation_service import hourly_aggregation_service
 from api.services.fusion_engine import fusion_engine
 from api.services.realtime import realtime_manager
 from api.config import get_settings
@@ -109,9 +109,12 @@ class TelemetryIngestionService:
                 detail=f"Patient {payload.patient_id} not found"
             )
 
-        timestamp = payload.timestamp or datetime.utcnow()
+        received_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        timestamp = payload.timestamp or received_at
+        if timestamp.tzinfo is not None:
+            timestamp = timestamp.astimezone(timezone.utc).replace(tzinfo=None)
         device.connected = True
-        device.last_heartbeat = datetime.utcnow()
+        device.last_heartbeat = received_at
 
         # 3. Create & Persist VitalSigns DB Record
         db_bp_source = DBBpSource(payload.bp_source.value) if payload.bp_source else DBBpSource.NONE
@@ -134,33 +137,17 @@ class TelemetryIngestionService:
 
         db.add(db_vitals)
         device.last_heartbeat = timestamp
-        db.commit()
-        db.refresh(db_vitals)
+        db.flush()
 
         # 4. Trigger Prediction & Fusion Pipeline
-        vitals_history_records = (
-            db.query(VitalSigns)
-            .filter(VitalSigns.patient_id == payload.patient_id)
-            .order_by(VitalSigns.timestamp.desc())
-            .limit(60)
-            .all()
+        ml_prediction = hourly_aggregation_service.process_completed_hours(
+            db=db,
+            device=device,
+            patient_id=payload.patient_id,
+            through_time=received_at,
+            predictor=prediction_service,
+            changed_timestamp=timestamp,
         )
-
-        vitals_history = [
-            {
-                "heart_rate": v.heart_rate,
-                "spo2": v.spo2,
-                "temperature": v.temperature,
-                # Pass through None when BP was not measured; PredictionService
-                # imputes these with the training medians. Do NOT substitute
-                # 120/80 here — that would fabricate data at serve time.
-                "systolic_bp": v.systolic_bp,
-                "diastolic_bp": v.diastolic_bp
-            }
-            for v in reversed(vitals_history_records)
-        ]
-
-        ml_prediction = prediction_service.predict_risk(vitals_history)
         if ml_prediction:
             db_vitals.prediction_confidence = ml_prediction.get("probability")
             db_vitals.full_probability_distribution = ml_prediction.get("full_probability_distribution")

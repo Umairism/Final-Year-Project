@@ -45,8 +45,13 @@ class PredictionService:
         self.medians = dict(CLINICAL_FALLBACKS)
         self.imputation_source = 'clinical_fallback'
         self.sequence_length = 60
+        self.history_hours_required = self.sequence_length
         self.features = ['heart_rate', 'spo2', 'temperature', 'systolic_bp', 'diastolic_bp']
         self.include_missing_indicators = False
+        self.include_age_channels = False
+        self.ffill_limit = 0
+        self.age_cap_hours = 0
+        self.class_scale = None
         self.n_input_features = len(self.features)
         self._initialized = True
 
@@ -81,15 +86,26 @@ class PredictionService:
                 self.imputation_source = 'training_median_artifact'
 
                 # The artifact declares the model's expected input contract.
-                # This lets the service run either the legacy 60x5 model or the
-                # PhysioNet-trained 24x10 model (5 vitals + 5 missing indicators)
-                # without code changes.
+                # This lets the service run legacy value/indicator models and
+                # the v1.2 hourly value/age-channel model from artifact metadata.
                 if isinstance(imputer, dict):
                     declared_len = imputer.get('sequence_length')
                     if declared_len:
                         self.sequence_length = int(declared_len)
+                    self.history_hours_required = int(
+                        imputer.get('history_hours_required', self.sequence_length)
+                    )
                     self.include_missing_indicators = bool(
                         imputer.get('include_missing_indicators', False)
+                    )
+                    self.include_age_channels = bool(
+                        imputer.get('include_age_channels', False)
+                    )
+                    self.ffill_limit = int(imputer.get('ffill_limit', 0))
+                    self.age_cap_hours = int(imputer.get('age_cap_hours', 0))
+                    self.class_scale = np.asarray(
+                        imputer.get('class_scale', []),
+                        dtype=np.float32,
                     )
                     declared_features = imputer.get('feature_order')
                     if declared_features:
@@ -101,14 +117,42 @@ class PredictionService:
                 logger.info(
                     f"Imputation artifact loaded ({imputer_path}) — "
                     f"seq_len={self.sequence_length}, features={len(self.features)}, "
-                    f"missing_indicators={self.include_missing_indicators}"
+                    f"history_hours={self.history_hours_required}, "
+                    f"missing_indicators={self.include_missing_indicators}, "
+                    f"age_channels={self.include_age_channels}"
                 )
+                if self.include_age_channels and (
+                    self.age_cap_hours <= 0
+                    or self.ffill_limit < 0
+                    or self.history_hours_required < self.sequence_length
+                ):
+                    raise ValueError("Invalid age-channel preprocessing metadata")
             else:
                 self.medians = dict(CLINICAL_FALLBACKS)
                 self.imputation_source = 'clinical_fallback'
                 logger.warning(
                     f"Imputation artifact not found: {imputer_path}. Falling back to clinical "
                     f"defaults — this may cause train/serve skew. Re-run scripts/train_model.py."
+                )
+
+            model_input_shape = getattr(self.model, "input_shape", None)
+            if (
+                model_input_shape
+                and len(model_input_shape) == 3
+                and model_input_shape[-1] is not None
+                and model_input_shape[-1] != self.n_input_features
+            ):
+                raise ValueError(
+                    "Model input feature count does not match the imputation artifact"
+                )
+            if (
+                model_input_shape
+                and len(model_input_shape) == 3
+                and model_input_shape[-2] is not None
+                and model_input_shape[-2] != self.sequence_length
+            ):
+                raise ValueError(
+                    "Model input sequence length does not match the imputation artifact"
                 )
             
             logger.info("PredictionService artifacts loaded successfully.")
@@ -138,8 +182,7 @@ class PredictionService:
 
     def _resolve_feature_with_flag(self, record: Dict[str, Any], feature: str) -> Tuple[float, bool]:
         """
-        Return (value, was_missing). Used both to impute and to populate the
-        missing-indicator channel that the PhysioNet-trained model consumes.
+        Return (value, was_missing) for legacy models with indicator channels.
         """
         default = float(self.medians.get(feature, CLINICAL_FALLBACKS.get(feature, 0.0)))
         value = record.get(feature, None)
@@ -155,10 +198,11 @@ class PredictionService:
 
     def predict_risk(self, vitals_history: List[Dict[str, float]]) -> Dict[str, Any]:
         """
-        Predict health risk from a sequence of vital signs.
+        Predict health risk from an oldest-first hourly vital-sign history.
         
         Args:
-            vitals_history: List of dicts, each containing ['heart_rate', 'spo2', 'temperature', 'systolic_bp', 'diastolic_bp']
+            vitals_history: Hourly dicts with heart_rate, spo2, temperature,
+                systolic_bp, and diastolic_bp; missing measurements stay None.
             
         Returns:
             Dict containing predicted_class, probability, full_probability_distribution, model_version
@@ -167,51 +211,127 @@ class PredictionService:
             logger.warning("PredictionService is not fully loaded. Skipping prediction.")
             return None
             
-        if len(vitals_history) < self.sequence_length:
-            logger.info(f"Not enough vitals for prediction: {len(vitals_history)} < {self.sequence_length}")
+        required_history = (
+            self.history_hours_required
+            if self.include_age_channels
+            else self.sequence_length
+        )
+        if len(vitals_history) < required_history:
+            logger.info(
+                "Not enough hourly history for prediction: %s < %s",
+                len(vitals_history),
+                required_history,
+            )
             return None
             
         try:
-            # Build the raw feature matrix plus a missing-indicator matrix.
-            # Imputation uses the SAME training medians loaded from imputer.pkl.
-            n_steps = min(len(vitals_history), self.sequence_length)
-            recent = vitals_history[-n_steps:]
+            if self.include_age_channels:
+                seq = self._build_age_channel_input(vitals_history)
+            else:
+                seq = self._build_standard_input(vitals_history)
 
-            raw = np.zeros((n_steps, len(self.features)), dtype=np.float32)
-            ind = np.zeros((n_steps, len(self.features)), dtype=np.float32)
+            model_probs = self.model.predict(seq, verbose=0)[0]
+            decision_scores = model_probs
+            if self.class_scale is not None and self.class_scale.size:
+                if len(self.class_scale) != len(model_probs):
+                    raise ValueError(
+                        "Imputer class_scale length does not match model output classes"
+                    )
+                decision_scores = model_probs * self.class_scale
 
-            for i, rec in enumerate(recent):
-                for j, f in enumerate(self.features):
-                    filled, was_missing = self._resolve_feature_with_flag(rec, f)
-                    raw[i, j] = filled
-                    ind[i, j] = 1.0 if was_missing else 0.0
-
-            # Scale only the raw channels — indicators stay binary.
-            scaled = self.scaler.transform(raw)
-            seq = np.concatenate([scaled, ind], axis=1) if self.include_missing_indicators else scaled
-            seq = seq.reshape(1, n_steps, seq.shape[1])
-
-            # Predict
-            pred_probs = self.model.predict(seq, verbose=0)[0]
-            pred_class_idx = np.argmax(pred_probs)
+            pred_class_idx = np.argmax(decision_scores)
             pred_class_label = self.label_encoder.inverse_transform([pred_class_idx])[0]
-            
-            # Format distribution
+
             distribution = {
-                self.label_encoder.inverse_transform([i])[0]: float(prob)
-                for i, prob in enumerate(pred_probs)
+                self.label_encoder.inverse_transform([i])[0]: float(probability)
+                for i, probability in enumerate(model_probs)
             }
-            
+
             return {
                 "predicted_class": pred_class_label,
-                "probability": float(pred_probs[pred_class_idx]),
+                "probability": float(model_probs[pred_class_idx]),
                 "full_probability_distribution": distribution,
                 "model_version": self.settings.MODEL_VERSION,
                 "imputation_source": self.imputation_source
             }
-            
+
         except Exception as e:
             logger.error(f"Error during risk prediction inference: {e}", exc_info=True)
             return None
+
+    def _build_standard_input(self, vitals_history: List[Dict[str, float]]) -> np.ndarray:
+        """Build the legacy scaled-value and optional missing-indicator channels."""
+        n_steps = self.sequence_length
+        recent = vitals_history[-n_steps:]
+
+        raw = np.zeros((n_steps, len(self.features)), dtype=np.float32)
+        ind = np.zeros((n_steps, len(self.features)), dtype=np.float32)
+
+        for i, rec in enumerate(recent):
+            for j, f in enumerate(self.features):
+                filled, was_missing = self._resolve_feature_with_flag(rec, f)
+                raw[i, j] = filled
+                ind[i, j] = 1.0 if was_missing else 0.0
+
+        scaled = self.scaler.transform(raw)
+        channels = (
+            np.concatenate([scaled, ind], axis=1)
+            if self.include_missing_indicators
+            else scaled
+        )
+        return channels.reshape(1, n_steps, channels.shape[1])
+
+    def _build_age_channel_input(self, vitals_history: List[Dict[str, float]]) -> np.ndarray:
+        """Match the v1.2 hourly forward-fill and age-channel training pipeline."""
+        history = vitals_history[-self.history_hours_required:]
+        n_rows = len(history)
+        n_features = len(self.features)
+        raw = np.full((n_rows, n_features), np.nan, dtype=np.float32)
+
+        for row_index, record in enumerate(history):
+            for feature_index, feature in enumerate(self.features):
+                value = record.get(feature)
+                if value is None:
+                    continue
+                try:
+                    value = float(value)
+                except (TypeError, ValueError):
+                    continue
+                if np.isfinite(value):
+                    raw[row_index, feature_index] = value
+
+        observed = ~np.isnan(raw)
+        time_indices = np.arange(n_rows, dtype=np.int32)[:, None]
+        last_observed = np.maximum.accumulate(
+            np.where(observed, time_indices, -1),
+            axis=0,
+        )
+        ages = np.minimum(
+            np.where(last_observed >= 0, time_indices - last_observed, self.age_cap_hours),
+            self.age_cap_hours,
+        ).astype(np.float32) / self.age_cap_hours
+
+        filled = raw.copy()
+        source_indices = np.maximum(last_observed, 0)
+        column_indices = np.arange(n_features)[None, :]
+        source_values = raw[source_indices, column_indices]
+        age_in_hours = time_indices - last_observed
+        forward_fill = (
+            ~observed
+            & (last_observed >= 0)
+            & (age_in_hours <= self.ffill_limit)
+        )
+        filled[forward_fill] = source_values[forward_fill]
+
+        values = filled[-self.sequence_length:]
+        ages = ages[-self.sequence_length:]
+        medians = np.asarray(
+            [self.medians.get(feature, 0.0) for feature in self.features],
+            dtype=np.float32,
+        )
+        values = np.where(np.isnan(values), medians, values)
+        scaled = self.scaler.transform(values)
+        channels = np.concatenate([scaled, ages], axis=1)
+        return channels.reshape(1, self.sequence_length, self.n_input_features)
 
 prediction_service = PredictionService()
