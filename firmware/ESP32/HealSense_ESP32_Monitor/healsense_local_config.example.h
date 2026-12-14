@@ -1,32 +1,35 @@
 /**
- * HealSense ESP32 Local Configuration Template
- * 
- * Instructions:
- * 1. Copy this file to "healsense_local_config.h" in this same directory.
- * 2. Replace placeholders below with your local Wi-Fi and device credentials.
- * 3. "healsense_local_config.h" is ignored by git so secrets are never committed.
+ * Copy to healsense_local_config.h in this sketch directory.
+ * The destination is ignored by Git; keep Wi-Fi/device secrets there.
+ *
+ * Requires Arduino-ESP32 3.2+ for domain-validated PEAP/MSCHAPv2.
+ * A null enterprise CA uses the ESP-IDF default certificate bundle.
+ * If eduroam uses a private CA, set eapCaCertificate to its PEM text.
  */
 
 #ifndef HEALSENSE_LOCAL_CONFIG_H
 #define HEALSENSE_LOCAL_CONFIG_H
 
-// 1 = enable WiFi + backend upload. 0 = OLED/Serial bench test only.
 #define ENABLE_WIFI_UPLOAD 1
 
-// Wi-Fi network credentials
-static const char* WIFI_SSID     = "YOUR_WIFI_SSID";
-static const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
+static const WifiNetworkProfile WIFI_NETWORKS[] = {
+  {"HOTSPOT", "YOUR_HOTSPOT_SSID", "YOUR_HOTSPOT_PASSWORD",
+   WifiAuthType::PERSONAL, nullptr, nullptr, nullptr, nullptr, nullptr},
+  {"EDUROAM1", "YOUR_EDUROAM_SSID_CASE_A", nullptr,
+   WifiAuthType::PEAP_MSCHAPV2, "YOUR_OUTER_IDENTITY", "YOUR_USERNAME",
+   "YOUR_PASSWORD", "YOUR_RADIUS_SERVER_DOMAIN", nullptr},
+  {"EDUROAM2", "YOUR_EDUROAM_SSID_CASE_B", nullptr,
+   WifiAuthType::PEAP_MSCHAPV2, "YOUR_OUTER_IDENTITY", "YOUR_USERNAME",
+   "YOUR_PASSWORD", "YOUR_RADIUS_SERVER_DOMAIN", nullptr},
+  {"BACKUP", "YOUR_BACKUP_SSID", "YOUR_BACKUP_PASSWORD",
+   WifiAuthType::PERSONAL, nullptr, nullptr, nullptr, nullptr, nullptr}
+};
 
-// HealSense backend address:
-//   Local closed-loop test: "http://<LAPTOP_LAN_IP>:5000"  (e.g. "http://192.168.1.50:5000")
-//   Cloud deployment:        "https://your-backend-domain"
-static const char* API_BASE       = "http://192.168.1.50:5000";
+static const char* API_BASE = "http://YOUR_LAN_IP:5000";
+static const char* API_ROOT_CA = nullptr;
 static const char* TELEMETRY_PATH = "/api/v1/telemetry";
-
-// Device credentials (must match registered Device row in backend DB)
-static const char* DEVICE_ID  = "ESP32-001";
+static const char* DEVICE_ID = "ESP32-001";
 static const char* PATIENT_ID = "P001";
-static const char* API_KEY    = "YOUR_DEVICE_API_KEY";
+static const char* API_KEY = "YOUR_DEVICE_API_KEY";
 
-#endif // HEALSENSE_LOCAL_CONFIG_H
-
+#endif

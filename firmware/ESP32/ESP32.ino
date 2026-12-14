@@ -1,10 +1,13 @@
+#ifndef HEALSENSE_ESP32_SKETCH_INCLUDED
+#define HEALSENSE_ESP32_SKETCH_INCLUDED
+
 /**
  * ============================================================================
  *  HealSense — ESP32 Patient Monitor  (Sensors + OLED + Backend Upload)
  * ============================================================================
  *  BUILD IDENTITY (printed on Serial + OLED at boot — check this to prove
  *  you are running THIS sketch and not an old copy):
- *      HEALSENSE-ESP32 v3.3 CHANNEL-FIX (2026-10-27)
+ *      HEALSENSE-ESP32 v3.5 WIFI-FAILOVER
  *
  *  THREE devices on ONE shared I2C bus (shared SDA/SCL is normal — each
  *  device has its own address):
@@ -54,9 +57,9 @@
  *      cycle starts. Memory use is fixed: two 100x4-byte arrays
  *      (800 bytes total) reused every cycle, plus at most ONE queued
  *      result (3 numbers) if an upload fails.
- *    • Bench mode: if you leave WIFI_SSID as "YOUR_WIFI_SSID", the
- *      sketch skips networking entirely (OLED shows OFFLINE) so you
- *      can test sensors first. Fill in WiFi + API_BASE to go live.
+ *    • Wi-Fi profiles are supplied in an ignored local configuration
+ *      header. Personal and PEAP/MSCHAPv2 enterprise profiles rotate
+ *      automatically; the active network/attempt is shown on the OLED.
  *
  *  These are prototype-grade sensors, NOT medical devices.
  * ============================================================================
@@ -68,32 +71,53 @@
 #include <Adafruit_MLX90614.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
 
-#define SKETCH_ID "HEALSENSE-ESP32 v3.3 CHANNEL-FIX (2026-10-27)"
+#define SKETCH_ID "HEALSENSE-ESP32 v3.5 WIFI-FAILOVER"
 
 // ══════════════════════ USER CONFIGURATION ═════════════════════════════════
+enum class WifiAuthType : uint8_t {
+  PERSONAL,
+  PEAP_MSCHAPV2
+};
+
+struct WifiNetworkProfile {
+  const char* label;
+  const char* ssid;
+  const char* password;
+  WifiAuthType authType;
+  const char* eapIdentity;
+  const char* eapUsername;
+  const char* eapPassword;
+  const char* eapServerDomain;
+  const char* eapCaCertificate;
+};
+
+#if __has_include("healsense_local_config.h")
+#include "healsense_local_config.h"
+#else
 // 1 = enable WiFi + backend upload. 0 = OLED/Serial bench test only.
 #define ENABLE_WIFI_UPLOAD 1
 
-const char* WIFI_SSID     = "YOUR_WIFI_SSID";       // <-- your WiFi name
-const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";   // <-- your WiFi password
+static const WifiNetworkProfile WIFI_NETWORKS[] = {
+  {"HOTSPOT", "YOUR_HOTSPOT_SSID", "YOUR_HOTSPOT_PASSWORD",
+   WifiAuthType::PERSONAL, nullptr, nullptr, nullptr, nullptr, nullptr},
+  {"EDUROAM", "YOUR_EDUROAM_SSID", nullptr,
+   WifiAuthType::PEAP_MSCHAPV2, "YOUR_OUTER_IDENTITY", "YOUR_USERNAME",
+   "YOUR_PASSWORD", "YOUR_RADIUS_SERVER_DOMAIN", nullptr},
+  {"BACKUP", "YOUR_BACKUP_SSID", "YOUR_BACKUP_PASSWORD",
+   WifiAuthType::PERSONAL, nullptr, nullptr, nullptr, nullptr, nullptr}
+};
 
-// HealSense backend address — pick ONE shape and edit the value:
-//   Laptop on same WiFi (closed-loop test):  "http://192.168.1.50:5000"
-//        (find the IP: run `ipconfig` on the laptop -> WLAN IPv4.
-//         Backend must be running: python run.py  -> port 5000.
-//         Windows Firewall: allow Python through on Private network.)
-//   Oracle Cloud (later):                    "https://your-backend-domain"
-const char* API_BASE       = "http://192.168.1.50:5000";
-const char* TELEMETRY_PATH = "/api/v1/telemetry";
-
-// Must match a Device row in the backend database. If the backend log
-// says "Unregistered device", register it first (dashboard Devices
-// page, or POST /api/v1/devices/ESP32-001/connect?patient_id=P001
-// from http://localhost:5000/api/docs).
-const char* DEVICE_ID  = "ESP32-001";
-const char* PATIENT_ID = "P001";
-const char* API_KEY    = "esp32_phase5_key";
+static const char* API_BASE = "http://YOUR_LAN_IP:5000";
+static const char* API_ROOT_CA = nullptr;
+static const char* TELEMETRY_PATH = "/api/v1/telemetry";
+static const char* DEVICE_ID = "ESP32-001";
+static const char* PATIENT_ID = "P001";
+static const char* API_KEY = "YOUR_DEVICE_API_KEY";
+#endif
 
 // MAX30102 FIFO channel order:
 //   1 = generic / MH-ET LIVE MAX30102 breakout. Through the SparkFun
@@ -114,6 +138,19 @@ const char* API_KEY    = "esp32_phase5_key";
   #include <WiFi.h>
   #include <WiFiClientSecure.h>
   #include <HTTPClient.h>
+  #if __has_include(<esp_eap_client.h>) && __has_include(<esp_idf_version.h>)
+    #include <esp_eap_client.h>
+    #include <esp_idf_version.h>
+    #if defined(CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT) && \
+        CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT && \
+        ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 0)
+      #define HEALSENSE_SECURE_PEAP_SUPPORTED 1
+    #else
+      #define HEALSENSE_SECURE_PEAP_SUPPORTED 0
+    #endif
+  #else
+    #define HEALSENSE_SECURE_PEAP_SUPPORTED 0
+  #endif
 #endif
 
 // ─────────────────────────── I2C CONFIGURATION ──────────────────────────────
@@ -176,6 +213,10 @@ const float MAX_VALID_TEMP = 45.0;
 // once per completed cycle and never more often than this interval;
 // a reading that becomes due earlier waits in the 1-slot queue.
 const uint32_t MIN_UPLOAD_INTERVAL_MS = 10000;
+const uint32_t WIFI_CONNECT_TIMEOUT_MS = 15000;
+const uint32_t WIFI_RETRY_DELAY_MS = 1500;
+const uint32_t UPLOAD_RETRY_INITIAL_MS = 2000;
+const uint32_t UPLOAD_RETRY_MAX_MS = 60000;
 
 // The final result screen must stay readable for at least this long.
 // During the hold the MAX30102 FIFO is continuously drained (samples
@@ -190,7 +231,22 @@ bool maxOk = false;
 bool mlxOk = false;
 
 #if ENABLE_WIFI_UPLOAD
-bool wifiConfigured = false;   // false while SSID is still the placeholder
+static const size_t WIFI_PROFILE_COUNT =
+    sizeof(WIFI_NETWORKS) / sizeof(WIFI_NETWORKS[0]);
+bool wifiConfigured = false;
+bool wifiAttemptActive = false;
+bool wifiWasConnected = false;
+uint8_t wifiNextProfileIndex = 0;
+uint8_t wifiAttemptProfileIndex = 0;
+uint32_t wifiAttemptStartedMs = 0;
+uint32_t wifiRetryAtMs = 0;
+uint32_t nextUploadAttemptMs = 0;
+uint32_t uploadRetryDelayMs = UPLOAD_RETRY_INITIAL_MS;
+bool uploadRetryScheduled = false;
+const WifiNetworkProfile* activeWifiProfile = nullptr;
+#if HEALSENSE_SECURE_PEAP_SUPPORTED
+bool wifiEnterpriseModeEnabled = false;
+#endif
 #endif
 int      lastPostCode = 0;         // 0 = nothing sent yet
 uint32_t lastUploadMs = 0;
@@ -245,10 +301,27 @@ bool     hasPendingUpload = false;
 uint32_t measurementCycle = 0;
 
 // ─────────────────────────── OLED HELPERS ──────────────────────────────────
+#if ENABLE_WIFI_UPLOAD
+void serviceWiFi();
+#endif
+
 const char* netStatusText() {
 #if ENABLE_WIFI_UPLOAD
-  if (!wifiConfigured) return "OFFLINE";
-  return (WiFi.status() == WL_CONNECTED) ? "WiFi OK" : "WiFi...";
+  if (!wifiConfigured) return "NO WIFI";
+  if (WiFi.status() == WL_CONNECTED && activeWifiProfile) {
+    static char connectedText[16];
+    snprintf(connectedText, sizeof(connectedText), "OK %s",
+             activeWifiProfile->label ? activeWifiProfile->label : "WIFI");
+    return connectedText;
+  }
+  if (wifiAttemptActive) {
+    static char attemptText[16];
+    snprintf(attemptText, sizeof(attemptText), "TRY %u/%u",
+             (unsigned)(wifiAttemptProfileIndex + 1),
+             (unsigned)WIFI_PROFILE_COUNT);
+    return attemptText;
+  }
+  return "WIFI WAIT";
 #else
   return "BENCH";
 #endif
@@ -260,9 +333,20 @@ void oledHeader() {
   display.setCursor(0, 0);
   display.print(F("HealSense"));
   const char* st = netStatusText();
-  display.setCursor(SCREEN_WIDTH - (int)strlen(st) * 6, 0);
+  int statusX = SCREEN_WIDTH - (int)strlen(st) * 6;
+  if (statusX < 62) statusX = 62;
+  display.setCursor(statusX, 0);
   display.print(st);
   display.drawFastHLine(0, 10, SCREEN_WIDTH, SSD1306_WHITE);
+}
+
+void refreshWifiHeader() {
+#if ENABLE_WIFI_UPLOAD
+  if (!oledOk) return;
+  display.fillRect(0, 0, SCREEN_WIDTH, 11, SSD1306_BLACK);
+  oledHeader();
+  display.display();
+#endif
 }
 
 void showSplash() {
@@ -276,7 +360,7 @@ void showSplash() {
   display.setCursor(22, 30);
   display.print(F("ESP32 Monitor"));
   display.setCursor(16, 44);
-  display.print(F("v3.3 CHANNEL-FIX"));
+  display.print(F("v3.5 WIFI-FAILOVER"));
   display.setCursor(28, 55);
   display.print(F("Starting..."));
   display.display();
@@ -320,6 +404,9 @@ void showNoFinger(uint32_t liveIR, bool tempOk, float objectC, float ambientC) {
 // Real-time optical feedback. This is the raw IR level, not HR/SpO2:
 // the algorithm still needs a full window before it can calculate.
 void showLiveSignal(uint32_t ir, const char* phase, uint8_t progressPct) {
+#if ENABLE_WIFI_UPLOAD
+  serviceWiFi();
+#endif
   if (!oledOk) return;
   static uint32_t lastDrawMs = 0;
   uint32_t now = millis();
@@ -403,7 +490,8 @@ void showReading(int32_t hr, int32_t spo2, float tempC, bool good) {
   display.printf("T:%.1fC ", (double)tempC);
   if (!good)                    display.print(F("UNRELIABLE"));
   else if (hasPendingUpload)    display.print(F("QUEUED"));
-  else if (lastPostCode == 201) display.print(F("Sent OK"));
+  else if (lastPostCode >= 200 && lastPostCode < 300)
+    display.print(F("Sent OK"));
   else if (lastPostCode > 0)    display.printf("POST %d", lastPostCode);
   else                          display.print(F("GOOD"));
   display.display();
@@ -758,6 +846,9 @@ void drainPpgFifo() {
 void holdResultScreen(uint32_t holdMs) {
   uint32_t started = millis();
   while ((millis() - started) < holdMs) {
+#if ENABLE_WIFI_UPLOAD
+    serviceWiFi();
+#endif
     drainPpgFifo();
     delay(10);
   }
@@ -804,33 +895,231 @@ bool readTemperature(float &ambientC, float &objectC, float &correctedC) {
 
 // ─────────────────────────── BACKEND UPLOAD ────────────────────────────────
 #if ENABLE_WIFI_UPLOAD
-bool ensureWiFi() {
-  if (!wifiConfigured) return false;
-  if (WiFi.status() == WL_CONNECTED) return true;
-  Serial.printf("[WIFI] Connecting to %s ...\n", WIFI_SSID);
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  uint32_t start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < 10000) {
-    delay(250);
-    Serial.print('.');
-  }
-  Serial.println();
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.print(F("[WIFI] Connected. ESP32 IP: "));
-    Serial.println(WiFi.localIP());
-    return true;
-  }
-  Serial.println(F("[WIFI] Connection failed"));
-  return false;
+bool profileValueConfigured(const char* value) {
+  return value && value[0] && strncmp(value, "YOUR_", 5) != 0;
 }
 
-// Returns the HTTP status code (201 = stored), or <=0 on transport error.
-int uploadReading(int32_t hr, int32_t spo2, float temperatureC) {
-  // No rate-limit here: the measurement-cycle logic in loop() calls
-  // this at most twice per cycle (queued retry + newest) and enforces
-  // MIN_UPLOAD_INTERVAL_MS between successful cadence uploads.
-  if (!ensureWiFi()) return 0;
+bool profileConfigured(const WifiNetworkProfile& profile) {
+  if (!profileValueConfigured(profile.ssid) || strlen(profile.ssid) > 32) {
+    return false;
+  }
+  if (profile.authType == WifiAuthType::PERSONAL) {
+    return profileValueConfigured(profile.password) &&
+           strlen(profile.password) <= 64;
+  }
+  return profile.authType == WifiAuthType::PEAP_MSCHAPV2 &&
+         profileValueConfigured(profile.eapIdentity) &&
+         profileValueConfigured(profile.eapUsername) &&
+         profileValueConfigured(profile.eapPassword) &&
+         profileValueConfigured(profile.eapServerDomain) &&
+         strlen(profile.eapIdentity) <= 64 &&
+         strlen(profile.eapUsername) <= 64 &&
+         strlen(profile.eapPassword) <= 64 &&
+         strlen(profile.eapServerDomain) <= 255;
+}
+
+bool profileSupported(const WifiNetworkProfile& profile) {
+  if (profile.authType == WifiAuthType::PERSONAL) return true;
+#if HEALSENSE_SECURE_PEAP_SUPPORTED
+  return profile.authType == WifiAuthType::PEAP_MSCHAPV2;
+#else
+  return false;
+#endif
+}
+
+size_t configuredProfileCount() {
+  size_t count = 0;
+  for (size_t i = 0; i < WIFI_PROFILE_COUNT; ++i) {
+    if (profileConfigured(WIFI_NETWORKS[i]) &&
+        profileSupported(WIFI_NETWORKS[i])) {
+      count++;
+    }
+  }
+  return count;
+}
+
+bool startWifiProfile(const WifiNetworkProfile& profile) {
+  WiFi.disconnect(false, 0);
+
+#if HEALSENSE_SECURE_PEAP_SUPPORTED
+  if (wifiEnterpriseModeEnabled) {
+    const esp_err_t result = esp_wifi_sta_enterprise_disable();
+    if (result != ESP_OK && result != ESP_ERR_INVALID_STATE) {
+      Serial.printf("[WIFI] Could not reset enterprise mode: %s\n",
+                    esp_err_to_name(result));
+      return false;
+    }
+    wifiEnterpriseModeEnabled = false;
+  }
+#endif
+
+  if (profile.authType == WifiAuthType::PERSONAL) {
+    return WiFi.begin(profile.ssid, profile.password) != WL_CONNECT_FAILED;
+  }
+
+#if HEALSENSE_SECURE_PEAP_SUPPORTED
+  if (esp_eap_client_set_domain_name(profile.eapServerDomain) != ESP_OK) {
+    Serial.println(F("[WIFI] Could not configure EAP server-name validation."));
+    return false;
+  }
+  const bool useDefaultBundle =
+      !profileValueConfigured(profile.eapCaCertificate);
+  if (esp_eap_client_use_default_cert_bundle(useDefaultBundle) != ESP_OK) {
+    Serial.println(F("[WIFI] Could not configure EAP certificate trust."));
+    return false;
+  }
+  const char* caCertificate = useDefaultBundle
+      ? nullptr : profile.eapCaCertificate;
+  // Arduino's optional phase-2 argument only configures TTLS; PEAP uses its
+  // built-in MSCHAPv2 phase-2 method.
+  const wl_status_t status = WiFi.begin(
+      profile.ssid, WPA2_AUTH_PEAP, profile.eapIdentity,
+      profile.eapUsername, profile.eapPassword, caCertificate,
+      nullptr, nullptr, -1);
+  wifiEnterpriseModeEnabled = true;
+  return status != WL_CONNECT_FAILED;
+#else
+  (void)profile;
+  return false;
+#endif
+}
+
+void startNextWifiProfile() {
+  for (size_t checked = 0; checked < WIFI_PROFILE_COUNT; ++checked) {
+    const uint8_t index = wifiNextProfileIndex;
+    wifiNextProfileIndex =
+        (uint8_t)((wifiNextProfileIndex + 1) % WIFI_PROFILE_COUNT);
+    const WifiNetworkProfile& profile = WIFI_NETWORKS[index];
+    if (!profileConfigured(profile) || !profileSupported(profile)) continue;
+
+    activeWifiProfile = &profile;
+    wifiAttemptProfileIndex = index;
+    Serial.printf("[WIFI] Trying profile %u/%u (%s).\n",
+                  (unsigned)(index + 1), (unsigned)WIFI_PROFILE_COUNT,
+                  profile.label ? profile.label : "network");
+    if (startWifiProfile(profile)) {
+      wifiAttemptActive = true;
+      wifiAttemptStartedMs = millis();
+      refreshWifiHeader();
+      return;
+    }
+    Serial.printf("[WIFI] Could not start profile %s.\n",
+                  profile.label ? profile.label : "network");
+  }
+
+  wifiAttemptActive = false;
+  wifiRetryAtMs = millis() + WIFI_RETRY_DELAY_MS;
+  refreshWifiHeader();
+}
+
+void serviceWiFi() {
+  if (!wifiConfigured) return;
+  const uint32_t now = millis();
+
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!wifiWasConnected) {
+      wifiWasConnected = true;
+      wifiAttemptActive = false;
+      Serial.printf("[WIFI] Connected to %s; IP: %s; RSSI: %d dBm.\n",
+                    activeWifiProfile && activeWifiProfile->label
+                        ? activeWifiProfile->label : "network",
+                    WiFi.localIP().toString().c_str(), WiFi.RSSI());
+      refreshWifiHeader();
+    }
+    return;
+  }
+
+  if (wifiWasConnected) {
+    wifiWasConnected = false;
+    wifiAttemptActive = false;
+    wifiRetryAtMs = now + WIFI_RETRY_DELAY_MS;
+    Serial.println(F("[WIFI] Link lost; rotating to the next profile."));
+    refreshWifiHeader();
+  }
+
+  if (wifiAttemptActive) {
+    if (now - wifiAttemptStartedMs < WIFI_CONNECT_TIMEOUT_MS) return;
+    Serial.printf("[WIFI] Timed out on profile %s.\n",
+                  activeWifiProfile && activeWifiProfile->label
+                      ? activeWifiProfile->label : "network");
+    wifiAttemptActive = false;
+    WiFi.disconnect(false, 0);
+    wifiRetryAtMs = now + WIFI_RETRY_DELAY_MS;
+    refreshWifiHeader();
+    return;
+  }
+
+  if ((int32_t)(now - wifiRetryAtMs) >= 0) {
+    startNextWifiProfile();
+  }
+}
+
+void setupWiFiManager() {
+  wifiConfigured = configuredProfileCount() > 0;
+  if (!wifiConfigured) {
+    Serial.println(F("[WIFI] No complete supported profiles; uploads disabled."));
+    refreshWifiHeader();
+    return;
+  }
+
+  WiFi.persistent(false);
+  if (!WiFi.setAutoReconnect(false) || !WiFi.mode(WIFI_STA)) {
+    wifiConfigured = false;
+    Serial.println(F("[WIFI] Failed to start station mode; uploads disabled."));
+    refreshWifiHeader();
+    return;
+  }
+  wifiRetryAtMs = millis();
+  serviceWiFi();
+}
+
+bool successfulHttpStatus(int code) {
+  return code >= 200 && code < 300;
+}
+
+bool safeTelemetryIdentifier(const char* value) {
+  if (!value || !value[0]) return false;
+  for (const char* p = value; *p; ++p) {
+    const char c = *p;
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool uploadRetryDue(uint32_t now) {
+  return !uploadRetryScheduled ||
+         (int32_t)(now - nextUploadAttemptMs) >= 0;
+}
+
+void scheduleUploadRetry() {
+  nextUploadAttemptMs = millis() + uploadRetryDelayMs;
+  uploadRetryScheduled = true;
+  uploadRetryDelayMs =
+      uploadRetryDelayMs >= UPLOAD_RETRY_MAX_MS / 2
+          ? UPLOAD_RETRY_MAX_MS : uploadRetryDelayMs * 2;
+}
+
+// Returns a 2xx status on success, zero while offline/backing off, or a
+// negative value for invalid local configuration or a rejected payload.
+int uploadReading(int32_t hr, int32_t spo2, float temperatureC,
+                  bool delayedSync) {
+  serviceWiFi();
+  if (!wifiConfigured || WiFi.status() != WL_CONNECTED) return 0;
+
+  const uint32_t now = millis();
+  if (!uploadRetryDue(now)) return 0;
+  if (!safeTelemetryIdentifier(DEVICE_ID) ||
+      !safeTelemetryIdentifier(PATIENT_ID) ||
+      hr < MIN_VALID_HR || hr > MAX_VALID_HR ||
+      spo2 < MIN_VALID_SPO2 || spo2 > MAX_VALID_SPO2 ||
+      !isfinite(temperatureC) ||
+      temperatureC < MIN_VALID_TEMP || temperatureC > MAX_VALID_TEMP) {
+    Serial.println(F("[NET] Refusing invalid telemetry/configuration."));
+    return -1;
+  }
 
   String url = String(API_BASE) + TELEMETRY_PATH;
 
@@ -838,38 +1127,55 @@ int uploadReading(int32_t hr, int32_t spo2, float temperatureC) {
   // must never invent a blood-pressure value (cuff readings enter via
   // the separate BP-entry feature using the Braun monitor).
   char payload[320];
-  snprintf(payload, sizeof(payload),
+  const int payloadLength = snprintf(payload, sizeof(payload),
     "{\"device_id\":\"%s\",\"patient_id\":\"%s\","
     "\"heart_rate\":%.1f,\"spo2\":%.1f,\"temperature\":%.2f,"
     "\"systolic_bp\":null,\"diastolic_bp\":null,\"bp_source\":\"none\","
-    "\"delayed_sync\":false}",
-    DEVICE_ID, PATIENT_ID, (double)hr, (double)spo2, (double)temperatureC);
+    "\"delayed_sync\":%s}",
+    DEVICE_ID, PATIENT_ID, (double)hr, (double)spo2, (double)temperatureC,
+    delayedSync ? "true" : "false");
+  if (payloadLength < 0 || (size_t)payloadLength >= sizeof(payload)) {
+    Serial.println(F("[NET] Telemetry payload exceeded its fixed buffer."));
+    return -1;
+  }
 
   WiFiClient       plainClient;
   WiFiClientSecure secureClient;
   HTTPClient http;
   http.setTimeout(8000);
   if (url.startsWith("https://")) {
-    // setInsecure() skips certificate verification — acceptable for an
-    // FYP prototype; production firmware should pin the root CA.
-    secureClient.setInsecure();
-    http.begin(secureClient, url);
+    if (!profileValueConfigured(API_ROOT_CA)) {
+      Serial.println(F("[NET] HTTPS requires API_ROOT_CA; refusing insecure TLS."));
+      return -1;
+    }
+    secureClient.setCACert(API_ROOT_CA);
+    if (!http.begin(secureClient, url)) {
+      scheduleUploadRetry();
+      return 0;
+    }
   } else {
-    http.begin(plainClient, url);
+    if (!http.begin(plainClient, url)) {
+      scheduleUploadRetry();
+      return 0;
+    }
   }
   http.addHeader("Content-Type", "application/json");
   http.addHeader("X-Device-API-Key", API_KEY);
 
   int code = http.POST(String(payload));
   Serial.printf("[NET] POST %s -> %d\n", TELEMETRY_PATH, code);
-  if (code > 0 && code != 201) {
-    Serial.print(F("[NET] Response: "));
-    Serial.println(http.getString());
+  if (!successfulHttpStatus(code)) {
     Serial.println(F("[NET] Hint: 401/403 = API key, 404 = device not "
                      "registered, 422 = payload rejected."));
   }
   http.end();
-  lastUploadMs = millis();
+  if (successfulHttpStatus(code)) {
+    lastUploadMs = millis();
+    uploadRetryScheduled = false;
+    uploadRetryDelayMs = UPLOAD_RETRY_INITIAL_MS;
+  } else {
+    scheduleUploadRetry();
+  }
   return code;
 }
 #endif
@@ -931,13 +1237,7 @@ void setup() {
   }
 
 #if ENABLE_WIFI_UPLOAD
-  wifiConfigured = (strcmp(WIFI_SSID, "YOUR_WIFI_SSID") != 0);
-  if (wifiConfigured) {
-    ensureWiFi();
-  } else {
-    Serial.println(F("[WIFI] SSID not configured — bench mode "
-                     "(OLED/Serial only, no uploads)."));
-  }
+  setupWiFiManager();
 #endif
 
   showSensorStatus();
@@ -948,6 +1248,9 @@ void setup() {
 
 // ────────────────────────────── LOOP ───────────────────────────────────────
 void loop() {
+#if ENABLE_WIFI_UPLOAD
+  serviceWiFi();
+#endif
   float ambientC = NAN, objectC = NAN, correctedC = NAN;
 
   // Temperature-only fallback so each sensor can be proven separately.
@@ -965,8 +1268,12 @@ void loop() {
   }
 
   // --- Require a steady finger before spending seconds sampling ---
+  // Once ppgWindowReady is true, loop() must not consume samples outside
+  // advancePpgWindow(), otherwise the rolling buffer becomes discontinuous.
+  // Finger removal is still detected by collectPpgSamples() through its
+  // low-sample limit, which aborts and resets the window.
   uint32_t liveIR = 0;
-  if (!stableFingerPresent(liveIR)) {
+  if (!ppgWindowReady && !stableFingerPresent(liveIR)) {
     resetPpgWindow(true);
     bool tOk = readTemperature(ambientC, objectC, correctedC);
     Serial.printf("[MAX30102] No stable finger (avg IR=%lu). "
@@ -1113,8 +1420,8 @@ void loop() {
       // 1) An older unsent reading goes first.
       if (hasPendingUpload) {
         displayCode = uploadReading(pendingUpload.hr, pendingUpload.spo2,
-                                    pendingUpload.temperatureC);
-        if (displayCode == 201) {
+                                    pendingUpload.temperatureC, true);
+        if (successfulHttpStatus(displayCode)) {
           hasPendingUpload = false;
           Serial.println(F("[NET] Queued reading uploaded."));
         }
@@ -1125,8 +1432,8 @@ void loop() {
         if (lastUploadMs == 0 ||
             millis() - lastUploadMs >= MIN_UPLOAD_INTERVAL_MS) {
           displayCode = uploadReading(currentUpload.hr, currentUpload.spo2,
-                                      currentUpload.temperatureC);
-          if (displayCode != 201) {
+                                      currentUpload.temperatureC, false);
+          if (!successfulHttpStatus(displayCode)) {
             pendingUpload = currentUpload;
             hasPendingUpload = true;
           }
@@ -1160,3 +1467,4 @@ void loop() {
   wipeMeasurementMemory(tempGood ? "stable cycle complete"
                                  : "stable vitals, invalid temp");
 }
+#endif
