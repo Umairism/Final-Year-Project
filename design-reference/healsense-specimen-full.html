@@ -1,0 +1,1703 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HealSense Bio-Telemetry & Anatomical Specimen Cockpit</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Three.js (r128) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <!-- OrbitControls -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,300;0,400;0,500;0,700;1,400&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap');
+
+    :root {
+      --bg-space: #030611;
+      --panel-surface: rgba(9, 14, 28, 0.78);
+      --panel-border: rgba(255, 255, 255, 0.08);
+      --cyan-glow: #00f2fe;
+      --crimson-glow: #ff2a5f;
+      --emerald-glow: #00f59b;
+      --amber-glow: #ffb800;
+      --neural-violet: #a855f7;
+    }
+
+    * {
+      box-sizing: border-box;
+      user-select: none;
+    }
+
+    body {
+      background-color: var(--bg-space);
+      font-family: 'Plus Jakarta Sans', sans-serif;
+      color: #e2e8f0;
+      overflow-x: hidden;
+    }
+
+    .font-mono-code {
+      font-family: 'JetBrains+Mono', monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Glass Panels */
+    .glass-panel {
+      background: var(--panel-surface);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--panel-border);
+      box-shadow: 0 10px 36px 0 rgba(0, 0, 0, 0.55);
+    }
+
+    .glass-panel-elevated {
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.04) 0%, rgba(13, 20, 39, 0.7) 100%);
+      backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    /* Holographic Background Grid */
+    .holo-grid {
+      background-size: 32px 32px;
+      background-image:
+        linear-gradient(to right, rgba(0, 242, 254, 0.025) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(0, 242, 254, 0.025) 1px, transparent 1px);
+    }
+
+    /* CRT Phosphor Scanlines */
+    .scanlines {
+      position: relative;
+    }
+    .scanlines::after {
+      content: " ";
+      display: block;
+      position: absolute;
+      top: 0; left: 0; bottom: 0; right: 0;
+      background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.45) 50%);
+      background-size: 100% 3px;
+      z-index: 10;
+      pointer-events: none;
+      opacity: 0.65;
+    }
+
+    /* Scanning Plane Animation */
+    @keyframes laserSweep {
+      0% { top: 0%; opacity: 0; }
+      15% { opacity: 0.85; }
+      85% { opacity: 0.85; }
+      100% { top: 98%; opacity: 0; }
+    }
+    .laser-beam {
+      position: absolute;
+      left: 0;
+      width: 100%;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, #00f2fe, #fff, #00f2fe, transparent);
+      box-shadow: 0 0 18px 3px rgba(0, 242, 254, 0.8);
+      animation: laserSweep 4s ease-in-out infinite alternate;
+      pointer-events: none;
+    }
+
+    /* 3D Coordinate Track Pins */
+    .track-pin {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      transition: opacity 0.3s ease;
+      z-index: 25;
+    }
+
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+    ::-webkit-scrollbar-track {
+      background: rgba(3, 6, 17, 0.8);
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.15);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(0, 242, 254, 0.4);
+    }
+  </style>
+</head>
+
+<body class="min-h-screen text-slate-100 holo-grid flex flex-col relative selection:bg-cyan-500/30 selection:text-cyan-200">
+
+  <!-- Ambient Dynamic Cinematic Lighting -->
+  <div class="fixed inset-0 pointer-events-none -z-10 overflow-hidden">
+    <div id="ambient-glow" class="absolute -top-[20%] left-1/3 w-[800px] h-[650px] bg-cyan-600/10 blur-[150px] rounded-full transition-all duration-1000"></div>
+    <div id="ambient-danger" class="absolute bottom-[-15%] right-1/4 w-[750px] h-[600px] bg-rose-600/0 blur-[170px] rounded-full transition-all duration-1000"></div>
+  </div>
+
+  <!-- Top Global Telemetry & Header -->
+  <header class="w-full border-b border-white/[0.08] bg-[#050814]/85 backdrop-blur-xl sticky top-0 z-40 px-4 lg:px-8 py-3.5 flex flex-wrap items-center justify-between gap-4">
+    <!-- Brand & Subject Metadata -->
+    <div class="flex items-center gap-4">
+      <div class="relative flex items-center justify-center w-10 h-10 rounded-xl bg-gradient-to-tr from-cyan-500/20 via-blue-600/25 to-purple-600/20 border border-cyan-400/40 shadow-[0_0_18px_rgba(0,242,254,0.3)]">
+        <i data-lucide="dna" class="w-5 h-5 text-cyan-400 animate-pulse"></i>
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="font-extrabold text-base tracking-wider bg-clip-text text-transparent bg-gradient-to-r from-white via-slate-200 to-cyan-400">HEALSENSE BIO-SPECIMEN</span>
+          <span class="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 font-mono-code text-cyan-400 font-semibold tracking-wider">PHYSIO 4.5</span>
+        </div>
+        <p class="text-[11px] text-slate-400 flex items-center gap-2">
+          <span>Subject: <strong class="text-slate-200 font-semibold">Umair Hakeem</strong></span>
+          <span class="text-slate-600">•</span>
+          <span>Age: 24</span>
+          <span class="text-slate-600">•</span>
+          <span>Blood: <strong class="text-rose-400 font-bold">O+ Rh Pos</strong></span>
+          <span class="text-slate-600">•</span>
+          <span>Weight: <strong class="text-slate-200">71.4 kg</strong></span>
+        </p>
+      </div>
+    </div>
+
+    <!-- Edge IoT & WebSocket Streaming Ticker -->
+    <div class="flex items-center gap-3 sm:gap-6 text-[11px] font-mono-code bg-black/45 px-4 py-2 rounded-xl border border-white/[0.06] overflow-x-auto">
+      <div class="flex items-center gap-2 shrink-0">
+        <span class="relative flex h-2 w-2">
+          <span id="ws-pulse" class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+          <span id="ws-dot" class="relative inline-flex rounded-full h-2 w-2 bg-emerald-400"></span>
+        </span>
+        <span id="ws-status" class="text-emerald-400 font-bold uppercase tracking-wider">WS 1000Hz Sync</span>
+      </div>
+      <div class="h-3 w-[1px] bg-white/10 shrink-0"></div>
+      <div class="text-slate-400 shrink-0 flex items-center gap-1.5">
+        <i data-lucide="cpu" class="w-3.5 h-3.5 text-cyan-400"></i>
+        <span>BUS: <span class="text-slate-200 font-semibold">ESP32-BIO-NODE</span></span>
+      </div>
+      <div class="h-3 w-[1px] bg-white/10 shrink-0"></div>
+      <div class="text-slate-400 shrink-0 flex items-center gap-1.5">
+        <i data-lucide="zap" class="w-3.5 h-3.5 text-yellow-400"></i>
+        <span>LATENCY: <span id="latency-val" class="text-emerald-400 font-bold">11ms</span></span>
+      </div>
+      <div class="h-3 w-[1px] bg-white/10 shrink-0"></div>
+      <div class="text-slate-400 shrink-0 flex items-center gap-1.5">
+        <i data-lucide="battery-charging" class="w-3.5 h-3.5 text-emerald-400"></i>
+        <span>NODE: <span class="text-slate-200">97%</span></span>
+      </div>
+    </div>
+
+    <!-- Scenario Toggles, Sound & Copilot Action -->
+    <div class="flex items-center gap-3">
+      <!-- Scenario Simulator Buttons -->
+      <div class="flex items-center gap-1.5 bg-slate-900/80 p-1 rounded-xl border border-white/[0.08]">
+        <button onclick="setScenario('normal')" id="btn-scen-normal" class="px-2.5 py-1 text-xs rounded-lg font-medium transition-all bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Stable</button>
+        <button onclick="setScenario('tachy')" id="btn-scen-tachy" class="px-2.5 py-1 text-xs rounded-lg font-medium transition-all text-slate-400 hover:text-amber-300 hover:bg-amber-500/10">Tachycardia</button>
+        <button onclick="setScenario('hypoxia')" id="btn-scen-hypoxia" class="px-2.5 py-1 text-xs rounded-lg font-medium transition-all text-slate-400 hover:text-rose-300 hover:bg-rose-500/10">Hypoxia Crisis</button>
+      </div>
+
+      <!-- Audio Bleep Toggle -->
+      <button onclick="toggleAudio()" id="btn-audio" class="p-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 border border-white/[0.08] transition text-slate-400 hover:text-cyan-300" title="Toggle Biometric Telemetry Audio">
+        <i data-lucide="volume-x" id="audio-icon" class="w-4 h-4"></i>
+      </button>
+
+      <!-- AI Assistant Drawer Toggle -->
+      <button onclick="toggleCopilot()" class="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-cyan-600 via-blue-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white font-medium text-xs shadow-[0_0_20px_rgba(0,242,254,0.35)] transition-all">
+        <i data-lucide="sparkles" class="w-3.5 h-3.5 text-cyan-200 animate-spin" style="animation-duration: 9s;"></i>
+        <span>Clinical Copilot</span>
+        <kbd class="hidden sm:inline-block bg-black/35 px-1.5 py-0.5 rounded text-[10px] font-mono-code text-cyan-200 ml-1">⌘K</kbd>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Grid Layout -->
+  <main class="flex-1 p-4 lg:p-6 max-w-[1920px] mx-auto w-full grid grid-cols-1 xl:grid-cols-12 gap-5">
+
+    <!-- LEFT COLUMN: Vitals, CRT Oscilloscopes, Fused Risk Engine (7 cols on XL) -->
+    <section class="xl:col-span-7 flex flex-col gap-5">
+
+      <!-- Physiological Vitals Telemetry Strip -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+
+        <!-- HR Card -->
+        <div id="card-hr" class="glass-panel rounded-2xl p-4 transition-all duration-500 relative overflow-hidden group hover:border-cyan-500/40">
+          <div class="absolute top-0 right-0 w-24 h-24 bg-rose-500/10 rounded-full blur-2xl group-hover:bg-rose-500/20 transition-all pointer-events-none"></div>
+          <div class="flex items-center justify-between text-slate-400 mb-2">
+            <span class="text-[11px] font-semibold tracking-wider uppercase text-slate-400 flex items-center gap-1.5">
+              <i data-lucide="heart" class="w-3.5 h-3.5 text-rose-500 animate-pulse"></i> Cardiac Rate
+            </span>
+            <span id="badge-hr" class="text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold">NORMAL</span>
+          </div>
+          <div class="flex items-baseline gap-2">
+            <span id="val-hr" class="text-3xl sm:text-4xl font-extrabold font-mono-code tracking-tight text-white">72</span>
+            <span class="text-xs text-slate-400 font-semibold uppercase">BPM</span>
+          </div>
+          <div class="mt-2.5 h-7 w-full overflow-hidden">
+            <svg class="w-full h-full" viewBox="0 0 100 28" preserveAspectRatio="none">
+              <path id="sparkline-hr" d="M0,20 L15,18 L30,22 L45,10 L50,2 L55,25 L65,19 L80,21 L100,18" fill="none" stroke="#f43f5e" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </div>
+          <div class="flex items-center justify-between text-[10px] text-slate-400 mt-1 font-mono-code">
+            <span>R-R Interval: <strong class="text-slate-200">833ms</strong></span>
+            <span class="text-rose-400 font-bold">HRV: 64ms</span>
+          </div>
+        </div>
+
+        <!-- SpO2 Card -->
+        <div id="card-spo2" class="glass-panel rounded-2xl p-4 transition-all duration-500 relative overflow-hidden group hover:border-cyan-500/40">
+          <div class="absolute top-0 right-0 w-24 h-24 bg-cyan-500/10 rounded-full blur-2xl group-hover:bg-cyan-500/20 transition-all pointer-events-none"></div>
+          <div class="flex items-center justify-between text-slate-400 mb-2">
+            <span class="text-[11px] font-semibold tracking-wider uppercase text-slate-400 flex items-center gap-1.5">
+              <i data-lucide="wind" class="w-3.5 h-3.5 text-cyan-400"></i> Pulse Oximetry
+            </span>
+            <span id="badge-spo2" class="text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold">98% OPTIMAL</span>
+          </div>
+          <div class="flex items-baseline gap-2">
+            <span id="val-spo2" class="text-3xl sm:text-4xl font-extrabold font-mono-code tracking-tight text-cyan-400">98</span>
+            <span class="text-xs text-slate-400 font-semibold">%</span>
+          </div>
+          <div class="mt-2.5 h-7 w-full overflow-hidden">
+            <svg class="w-full h-full" viewBox="0 0 100 28" preserveAspectRatio="none">
+              <path id="sparkline-spo2" d="M0,14 L20,12 L40,15 L60,13 L80,14 L100,13" fill="none" stroke="#00f2fe" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </div>
+          <div class="flex items-center justify-between text-[10px] text-slate-400 mt-1 font-mono-code">
+            <span>Critical Cutoff: &lt;92%</span>
+            <span class="text-cyan-400 font-semibold">PI: 5.1%</span>
+          </div>
+        </div>
+
+        <!-- Core Temp Card -->
+        <div id="card-temp" class="glass-panel rounded-2xl p-4 transition-all duration-500 relative overflow-hidden group hover:border-amber-500/40">
+          <div class="absolute top-0 right-0 w-24 h-24 bg-amber-500/10 rounded-full blur-2xl group-hover:bg-amber-500/20 transition-all pointer-events-none"></div>
+          <div class="flex items-center justify-between text-slate-400 mb-2">
+            <span class="text-[11px] font-semibold tracking-wider uppercase text-slate-400 flex items-center gap-1.5">
+              <i data-lucide="thermometer" class="w-3.5 h-3.5 text-amber-400"></i> Core Temp
+            </span>
+            <span id="badge-temp" class="text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold">NORM</span>
+          </div>
+          <div class="flex items-baseline gap-2">
+            <span id="val-temp" class="text-3xl sm:text-4xl font-extrabold font-mono-code tracking-tight text-white">36.7</span>
+            <span class="text-xs text-slate-400 font-semibold">°C</span>
+          </div>
+          <div class="mt-2.5 h-7 w-full overflow-hidden">
+            <svg class="w-full h-full" viewBox="0 0 100 28" preserveAspectRatio="none">
+              <path id="sparkline-temp" d="M0,16 L30,16 L50,15 L70,16 L100,16" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </div>
+          <div class="flex items-center justify-between text-[10px] text-slate-400 mt-1 font-mono-code">
+            <span>Tymp: 36.8°C</span>
+            <span class="text-amber-400 font-medium">T-Gradient: +0.2</span>
+          </div>
+        </div>
+
+        <!-- Blood Pressure Card -->
+        <div id="card-bp" class="glass-panel rounded-2xl p-4 transition-all duration-500 relative overflow-hidden group hover:border-blue-500/40">
+          <div class="absolute top-0 right-0 w-24 h-24 bg-blue-500/10 rounded-full blur-2xl group-hover:bg-blue-500/20 transition-all pointer-events-none"></div>
+          <div class="flex items-center justify-between text-slate-400 mb-2">
+            <span class="text-[11px] font-semibold tracking-wider uppercase text-slate-400 flex items-center gap-1.5">
+              <i data-lucide="activity" class="w-3.5 h-3.5 text-blue-400"></i> Arterial BP
+            </span>
+            <span id="badge-bp" class="text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold">EUVOLEMIC</span>
+          </div>
+          <div class="flex items-baseline gap-2">
+            <span id="val-bp" class="text-2xl sm:text-3xl font-extrabold font-mono-code tracking-tight text-white">118/78</span>
+            <span class="text-xs text-slate-400 font-semibold">mmHg</span>
+          </div>
+          <div class="mt-3.5 h-3 w-full bg-slate-800/80 rounded-full overflow-hidden p-0.5 border border-white/5">
+            <div id="gauge-bp" class="h-full bg-gradient-to-r from-cyan-400 to-blue-500 rounded-full transition-all duration-700" style="width: 55%;"></div>
+          </div>
+          <div class="flex items-center justify-between text-[10px] text-slate-400 mt-3 font-mono-code">
+            <span>MAP: <strong class="text-slate-200">91 mmHg</strong></span>
+            <span class="text-slate-400">Pulse Pres: 40</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Real-Time CRT Oscilloscopes -->
+      <div class="glass-panel rounded-2xl p-4 sm:p-5 flex flex-col gap-4 scanlines relative overflow-hidden">
+        <div class="flex flex-wrap items-center justify-between gap-3 relative z-20">
+          <div class="flex items-center gap-3">
+            <div class="w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-[0_0_10px_#00f2fe]"></div>
+            <div>
+              <h2 class="text-xs font-bold tracking-widest uppercase text-slate-200 flex items-center gap-2">
+                <span>Synchronized Electrophysiological Waveforms</span>
+                <span class="px-2 py-0.5 rounded text-[9px] bg-cyan-500/10 text-cyan-300 border border-cyan-500/20 font-mono-code">DIAGNOSTIC BAND</span>
+              </h2>
+              <p class="text-[11px] text-slate-400">Direct Hardware Signal Persistence with QRS Complex Reconstruction</p>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 font-mono-code text-[11px]">
+            <span class="text-slate-400">FILTER:</span>
+            <span class="text-emerald-400 bg-black/45 px-2 py-0.5 rounded border border-white/10">0.05-150 Hz</span>
+            <span class="text-slate-400 ml-2">GAIN:</span>
+            <span class="text-cyan-300 bg-black/45 px-2 py-0.5 rounded border border-white/10">10 mm/mV</span>
+          </div>
+        </div>
+
+        <!-- ECG Lead II -->
+        <div class="flex flex-col gap-1.5 relative">
+          <div class="flex items-center justify-between text-[11px] font-mono-code px-1">
+            <span class="text-emerald-400 font-bold flex items-center gap-1.5">
+              <span class="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#00f59b]"></span> LEAD II (Sinus Rhythm)
+            </span>
+            <span class="text-slate-400">ST Elevation: 0.02 mV (Nominal)</span>
+          </div>
+          <div class="relative w-full h-28 sm:h-32 bg-[#01040a] rounded-xl border border-emerald-500/20 overflow-hidden shadow-inner">
+            <canvas id="canvas-ecg" class="w-full h-full block"></canvas>
+            <div class="absolute top-2 right-3 text-[10px] font-mono-code text-emerald-400/50 pointer-events-none">
+              DRIVING 3D CARDIAC CONTRACTION
+            </div>
+          </div>
+        </div>
+
+        <!-- PPG Plethysmogram -->
+        <div class="flex flex-col gap-1.5 relative">
+          <div class="flex items-center justify-between text-[11px] font-mono-code px-1">
+            <span class="text-cyan-400 font-bold flex items-center gap-1.5">
+              <span class="w-2 h-2 rounded-full bg-cyan-400 shadow-[0_0_8px_#00f2fe]"></span> PERIPHERAL PLETHYSMOGRAPH (PPG)
+            </span>
+            <span class="text-slate-400">Infrared 940nm Photodiode</span>
+          </div>
+          <div class="relative w-full h-24 bg-[#01040a] rounded-xl border border-cyan-500/20 overflow-hidden shadow-inner">
+            <canvas id="canvas-ppg" class="w-full h-full block"></canvas>
+            <div id="spo2-threshold-line" class="absolute left-0 w-full top-[68%] border-b border-dashed border-rose-500/30 flex items-center justify-between px-2 text-[9px] font-mono-code text-rose-400/60 pointer-events-none">
+              <span>HYPOXIA THRESHOLD (&lt;92%)</span>
+              <span>-0.85 mV</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Fused Risk Assessment Engine HUD -->
+      <div id="hud-risk-panel" class="glass-panel-elevated rounded-2xl p-5 border border-white/[0.1] relative overflow-hidden transition-all duration-700">
+        <div class="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+
+          <div class="flex items-center gap-5">
+            <div class="relative w-24 h-24 sm:w-28 sm:h-28 shrink-0 flex items-center justify-center">
+              <svg class="w-full h-full -rotate-90" viewBox="0 0 100 100">
+                <circle cx="50" cy="50" r="42" stroke="rgba(255,255,255,0.06)" stroke-width="8" fill="none" />
+                <circle id="risk-circle" cx="50" cy="50" r="42" stroke="#00f59b" stroke-width="8" stroke-dasharray="264" stroke-dashoffset="210" stroke-linecap="round" fill="none" class="transition-all duration-700 ease-out" />
+              </svg>
+              <div class="absolute inset-0 flex flex-col items-center justify-center text-center">
+                <span id="risk-score-pct" class="text-2xl sm:text-3xl font-extrabold font-mono-code tracking-tight text-emerald-400">20%</span>
+                <span class="text-[9px] font-bold uppercase tracking-wider text-slate-400">Risk Score</span>
+              </div>
+            </div>
+
+            <div>
+              <div class="flex items-center gap-2 mb-1">
+                <span id="risk-title-badge" class="px-2.5 py-0.5 rounded-full text-xs font-extrabold tracking-wide uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                  CLINICAL RISK: STABLE
+                </span>
+                <span class="text-[11px] font-mono-code text-slate-400">ML Confidence: <strong id="ml-prob" class="text-slate-200">98.4%</strong></span>
+              </div>
+              <p id="risk-explanation" class="text-xs text-slate-300 leading-relaxed max-w-xl">
+                Patient vitals are balanced within the normal homeostatic corridor. No deterministic safety rule violations detected. IoT telemetry jitter is nominal.
+              </p>
+            </div>
+          </div>
+
+          <!-- Deterministic Rule Pipeline -->
+          <div class="w-full md:w-auto bg-black/45 p-3.5 rounded-xl border border-white/[0.06] flex flex-col gap-2 min-w-[270px]">
+            <span class="text-[10px] uppercase font-bold tracking-widest text-slate-400 flex items-center justify-between">
+              <span>Rule Engine Pipeline</span>
+              <span id="rules-pass-count" class="text-emerald-400 font-mono-code">3/3 Pass</span>
+            </span>
+            <div id="rule-item-1" class="flex items-center justify-between text-[11px] font-mono-code px-2.5 py-1 rounded bg-slate-900/60 border border-white/5">
+              <span class="flex items-center gap-1.5 text-slate-300">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> SpO₂ Critical Rule (&lt; 92%)
+              </span>
+              <span class="text-emerald-400 font-bold">PASS</span>
+            </div>
+            <div id="rule-item-2" class="flex items-center justify-between text-[11px] font-mono-code px-2.5 py-1 rounded bg-slate-900/60 border border-white/5">
+              <span class="flex items-center gap-1.5 text-slate-300">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> Arrhythmia / Tachy (&gt; 120)
+              </span>
+              <span class="text-emerald-400 font-bold">PASS</span>
+            </div>
+            <div id="rule-item-3" class="flex items-center justify-between text-[11px] font-mono-code px-2.5 py-1 rounded bg-slate-900/60 border border-white/5">
+              <span class="flex items-center gap-1.5 text-slate-300">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> Core Temp Jitter (&gt; 38.5°C)
+              </span>
+              <span class="text-emerald-400 font-bold">PASS</span>
+            </div>
+          </div>
+
+        </div>
+      </div>
+
+    </section>
+
+    <!-- RIGHT COLUMN: Real Biological Specimen 3D Cockpit & Inspection Suite (5 cols on XL) -->
+    <section class="xl:col-span-5 flex flex-col gap-4">
+
+      <!-- 3D Biological Specimen Card -->
+      <div class="glass-panel-elevated rounded-2xl p-4 flex flex-col flex-1 min-h-[580px] relative overflow-hidden">
+
+        <!-- Top HUD Controls for 3D Viewport -->
+        <div class="flex flex-col gap-2.5 z-20 mb-2">
+
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <i data-lucide="scan-face" class="w-4 h-4 text-cyan-400"></i>
+              <h3 class="text-xs font-bold uppercase tracking-widest text-slate-200">Bio-Specimen Volumetric View</h3>
+              <span class="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-mono-code font-bold">ACTIVE SIM</span>
+            </div>
+            <div class="flex items-center gap-1.5 text-[10px] font-mono-code text-slate-400">
+              <span class="hidden sm:inline">PITCH/YAW:</span>
+              <span id="cam-coords" class="text-cyan-300 bg-black/50 px-2 py-0.5 rounded border border-white/10">0.0, 1.2, 5.0</span>
+            </div>
+          </div>
+
+          <!-- Anatomical Layer Filter Tabs -->
+          <div class="flex items-center gap-1.5 bg-black/50 p-1 rounded-xl border border-white/[0.08] overflow-x-auto">
+            <button onclick="setAnatomicalLayer('all')" id="btn-layer-all" class="px-2.5 py-1 text-[11px] rounded-lg font-medium transition-all bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shrink-0">All Systems</button>
+            <button onclick="setAnatomicalLayer('neural')" id="btn-layer-neural" class="px-2.5 py-1 text-[11px] rounded-lg font-medium transition-all text-slate-400 hover:text-purple-300 shrink-0 flex items-center gap-1">
+              <span class="w-1.5 h-1.5 rounded-full bg-purple-400"></span> Nervous
+            </button>
+            <button onclick="setAnatomicalLayer('cardio')" id="btn-layer-cardio" class="px-2.5 py-1 text-[11px] rounded-lg font-medium transition-all text-slate-400 hover:text-rose-300 shrink-0 flex items-center gap-1">
+              <span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span> Vascular/Heart
+            </button>
+            <button onclick="setAnatomicalLayer('pulmo')" id="btn-layer-pulmo" class="px-2.5 py-1 text-[11px] rounded-lg font-medium transition-all text-slate-400 hover:text-cyan-300 shrink-0 flex items-center gap-1">
+              <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span> Pulmonary
+            </button>
+            <button onclick="setAnatomicalLayer('muscle')" id="btn-layer-muscle" class="px-2.5 py-1 text-[11px] rounded-lg font-medium transition-all text-slate-400 hover:text-blue-300 shrink-0 flex items-center gap-1">
+              <span class="w-1.5 h-1.5 rounded-full bg-blue-400"></span> Muscular Contour
+            </button>
+          </div>
+
+          <!-- Visual Inspection Rendering Modes & Organ Focus Buttons -->
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <!-- Inspection Shader Mode -->
+            <div class="flex items-center gap-1 text-[10px] font-mono-code">
+              <span class="text-slate-400 mr-1">SHADER:</span>
+              <button onclick="setRenderMode('hologram')" id="mode-hologram" class="px-2 py-0.5 rounded bg-cyan-950/70 text-cyan-300 border border-cyan-500/30 font-semibold">Holo</button>
+              <button onclick="setRenderMode('neural')" id="mode-neural" class="px-2 py-0.5 rounded text-slate-400 hover:text-purple-300">Neural</button>
+              <button onclick="setRenderMode('xray')" id="mode-xray" class="px-2 py-0.5 rounded text-slate-400 hover:text-blue-300">X-Ray</button>
+              <button onclick="setRenderMode('thermal')" id="mode-thermal" class="px-2 py-0.5 rounded text-slate-400 hover:text-amber-300">Thermal</button>
+            </div>
+
+            <!-- Organ Camera Anchors -->
+            <div class="flex items-center gap-1 text-[10px] font-mono-code">
+              <span class="text-slate-400 mr-1">FOCUS:</span>
+              <button onclick="focusOrgan('body')" class="px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-slate-300 transition">Whole</button>
+              <button onclick="focusOrgan('heart')" class="px-2 py-0.5 rounded bg-rose-950/50 hover:bg-rose-900/60 text-rose-300 border border-rose-500/30 transition">Heart</button>
+              <button onclick="focusOrgan('brain')" class="px-2 py-0.5 rounded bg-purple-950/50 hover:bg-purple-900/60 text-purple-300 border border-purple-500/30 transition">CNS</button>
+              <button onclick="focusOrgan('lungs')" class="px-2 py-0.5 rounded bg-cyan-950/50 hover:bg-cyan-900/60 text-cyan-300 border border-cyan-500/30 transition">Lungs</button>
+            </div>
+          </div>
+
+        </div>
+
+        <!-- 3D Viewport Three.js Canvas Container -->
+        <div id="three-container" class="relative w-full flex-1 rounded-xl bg-gradient-to-b from-[#02050e] via-[#010309] to-[#000206] border border-cyan-500/25 overflow-hidden flex items-center justify-center cursor-grab active:cursor-grabbing">
+
+          <!-- Animated Laser Slice-Plane -->
+          <div class="laser-beam"></div>
+
+          <!-- HTML HUD Coordinate Tracking Overlay Pins -->
+          <div id="pin-heart" class="track-pin flex items-center gap-2">
+            <span class="w-3 h-3 rounded-full bg-rose-500 border border-white shadow-[0_0_12px_#ff2a5f] animate-ping"></span>
+            <div class="bg-black/75 backdrop-blur-md px-2 py-1 rounded-md border border-rose-500/40 text-[9px] font-mono-code text-rose-300 shadow-xl pointer-events-auto">
+              <div><strong>CORONARY MYOCARDIUM</strong></div>
+              <div class="text-[8px] text-slate-400 flex items-center gap-1">
+                <span>Contraction: <span id="pin-heart-rate" class="text-white font-bold">72 BPM</span></span>
+              </div>
+            </div>
+          </div>
+
+          <div id="pin-brain" class="track-pin flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full bg-purple-400 border border-white shadow-[0_0_12px_#a855f7] animate-pulse"></span>
+            <div class="bg-black/75 backdrop-blur-md px-2 py-1 rounded-md border border-purple-500/40 text-[9px] font-mono-code text-purple-200 shadow-xl pointer-events-auto">
+              <div><strong>CEREBRAL CRANIAL BUNDLE</strong></div>
+              <div class="text-[8px] text-slate-400">Synaptic Flow: 42 m/s</div>
+            </div>
+          </div>
+
+          <div id="pin-lungs" class="track-pin flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full bg-cyan-400 border border-white shadow-[0_0_12px_#00f2fe] animate-pulse"></span>
+            <div class="bg-black/75 backdrop-blur-md px-2 py-1 rounded-md border border-cyan-500/40 text-[9px] font-mono-code text-cyan-200 shadow-xl pointer-events-auto">
+              <div><strong>BRONCHIAL ARBORIZATION</strong></div>
+              <div class="text-[8px] text-slate-400">Ventilation/Perfusion: 0.84</div>
+            </div>
+          </div>
+
+          <!-- Top-Left Coordinate HUD Tag -->
+          <div class="absolute top-3 left-3 z-10 flex flex-col gap-1 text-[10px] font-mono-code pointer-events-none">
+            <span class="text-cyan-400/90 flex items-center gap-1">
+              <span class="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping"></span>
+              RENDER: Biological Ray-March Fresnel
+            </span>
+            <span class="text-slate-400">VOXELS: 12 Anatomical Sub-trees</span>
+            <span id="holo-status" class="text-emerald-400 font-semibold">SYNCHRONIZED WITH ECG LEAD II</span>
+          </div>
+
+          <!-- Bottom Legend Tag -->
+          <div class="absolute bottom-3 left-3 right-3 z-10 flex items-center justify-around bg-black/70 backdrop-blur-md py-1.5 px-3 rounded-lg border border-white/10 text-[10px] font-mono-code">
+            <span class="flex items-center gap-1.5 text-rose-400">
+              <span class="w-2 h-2 rounded-full bg-rose-500 shadow-[0_0_8px_#f43f5e]"></span> Beating Heart & Aorta
+            </span>
+            <span class="flex items-center gap-1.5 text-purple-400">
+              <span class="w-2 h-2 rounded-full bg-purple-400 shadow-[0_0_8px_#c084fc]"></span> Neural Dendrites
+            </span>
+            <span class="flex items-center gap-1.5 text-cyan-400">
+              <span class="w-2 h-2 rounded-full bg-cyan-400 shadow-[0_0_8px_#00f2fe]"></span> Pulmonary Arbor
+            </span>
+            <span class="flex items-center gap-1.5 text-blue-300">
+              <span class="w-2 h-2 rounded-full bg-blue-400 shadow-[0_0_8px_#60a5fa]"></span> Fascia & Contour
+            </span>
+          </div>
+
+        </div>
+
+      </div>
+
+      <!-- Edge Audit Stream Feed -->
+      <div class="glass-panel rounded-2xl p-4 flex flex-col gap-2.5">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+            <i data-lucide="terminal" class="w-3.5 h-3.5 text-cyan-400"></i> Edge Biometric Event Journal
+          </span>
+          <button onclick="clearAuditLog()" class="text-[10px] text-slate-400 hover:text-white transition">Flush</button>
+        </div>
+        <div id="audit-log-feed" class="flex flex-col gap-1 max-h-36 overflow-y-auto font-mono-code text-[11px] pr-1">
+          <!-- Filled dynamically by JavaScript -->
+        </div>
+      </div>
+
+    </section>
+
+  </main>
+
+  <!-- Collapsible AI Clinical Copilot Slide-Over Drawer -->
+  <aside id="copilot-drawer" class="fixed top-0 right-0 h-full w-full sm:w-[470px] bg-[#050814]/95 backdrop-blur-2xl border-l border-white/10 z-50 transform translate-x-full transition-transform duration-500 ease-out flex flex-col shadow-2xl">
+
+    <div class="p-5 border-b border-white/10 flex items-center justify-between bg-black/35">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-cyan-500 via-blue-600 to-indigo-600 flex items-center justify-center shadow-[0_0_15px_rgba(0,242,254,0.4)]">
+          <i data-lucide="bot" class="w-5 h-5 text-white"></i>
+        </div>
+        <div>
+          <h3 class="text-sm font-bold text-white flex items-center gap-2">
+            <span>HealSense Clinical AI</span>
+            <span class="text-[9px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-mono-code">FABLE-5.1 DIAG</span>
+          </h3>
+          <p class="text-[11px] text-slate-400">Autonomous Telemetry Triage & Specimen Analysis</p>
+        </div>
+      </div>
+      <button onclick="toggleCopilot()" class="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 transition">
+        <i data-lucide="x" class="w-5 h-5"></i>
+      </button>
+    </div>
+
+    <!-- Quick Prompt Pills -->
+    <div class="px-5 py-3 border-b border-white/5 flex gap-2 overflow-x-auto bg-black/15">
+      <button onclick="sendQuickPrompt('Evaluate hemodynamic stability and cardiac coronary perfusion.')" class="px-2.5 py-1 rounded-full bg-white/5 hover:bg-cyan-500/20 text-slate-300 hover:text-cyan-300 text-[11px] border border-white/10 shrink-0 transition">
+        Coronary Perfusion
+      </button>
+      <button onclick="sendQuickPrompt('Analyze hypoxia threshold override against ML risk output.')" class="px-2.5 py-1 rounded-full bg-white/5 hover:bg-cyan-500/20 text-slate-300 hover:text-cyan-300 text-[11px] border border-white/10 shrink-0 transition">
+        Hypoxia Override
+      </button>
+      <button onclick="sendQuickPrompt('Draft SBAR clinical escalation handoff for the attending physician.')" class="px-2.5 py-1 rounded-full bg-white/5 hover:bg-cyan-500/20 text-slate-300 hover:text-cyan-300 text-[11px] border border-white/10 shrink-0 transition">
+        SBAR Handoff
+      </button>
+    </div>
+
+    <!-- Chat Messages Stream -->
+    <div id="copilot-messages" class="flex-1 p-5 overflow-y-auto flex flex-col gap-4 text-xs">
+
+      <div class="flex gap-3">
+        <div class="w-6 h-6 rounded-md bg-cyan-500/20 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shrink-0 text-[10px] font-bold">
+          AI
+        </div>
+        <div class="bg-slate-900/90 border border-white/10 p-3.5 rounded-xl rounded-tl-none leading-relaxed text-slate-300 shadow-md">
+          <p class="font-semibold text-slate-100 mb-1 flex items-center gap-1.5 text-cyan-400">
+            <i data-lucide="activity" class="w-3.5 h-3.5"></i> Telemetry Copilot Online
+          </p>
+          I am streaming real-time biometric telemetry synchronized with the 3D biological specimen. The cardiovascular, pulmonary, and central nervous models are updating with zero latency. How can I assist with your diagnostic evaluation?
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Footer Input -->
+    <div class="p-4 border-t border-white/10 bg-black/40">
+      <form onsubmit="handleChatSubmit(event)" class="flex gap-2">
+        <input id="copilot-input" type="text" placeholder="Inquire about anatomical perfusion, rhythms, or drugs..." class="flex-1 bg-slate-900/80 border border-white/15 focus:border-cyan-400 focus:outline-none rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 transition" />
+        <button type="submit" class="px-3.5 py-2.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white rounded-xl text-xs font-semibold shadow-md transition flex items-center justify-center">
+          <i data-lucide="send" class="w-4 h-4"></i>
+        </button>
+      </form>
+      <div class="text-[10px] text-slate-400 text-center mt-2">
+        Clinical Decision Support Engine • For professional telemetry review
+      </div>
+    </div>
+  </aside>
+
+  <div id="drawer-backdrop" onclick="toggleCopilot()" class="fixed inset-0 bg-black/60 backdrop-blur-sm z-40 hidden transition-opacity"></div>
+
+  <!-- COMPLETE 3D PROCEDURAL ANATOMICAL ENGINE & TELEMETRY LOGIC -->
+  <script>
+    // --- 1. CORE APPLICATION STATE ---
+    const state = {
+      scenario: 'normal',
+      bpm: 72,
+      spo2: 98,
+      temp: 36.7,
+      bpSys: 118,
+      bpDia: 78,
+      riskScore: 0.20,
+      mlProbability: 98.4,
+      audioEnabled: false,
+      isCopilotOpen: false,
+
+      // 3D Specimen state
+      activeLayer: 'all', // 'all', 'neural', 'cardio', 'pulmo', 'muscle'
+      renderMode: 'hologram', // 'hologram', 'neural', 'xray', 'thermal'
+      focusedOrgan: 'body', // 'body', 'heart', 'brain', 'lungs'
+      camTargetPos: new THREE.Vector3(0, 1.3, 0),
+      camTargetRadius: 5.0
+    };
+
+    // --- 2. AUDIO SYNTHESIZER ---
+    let audioCtx = null;
+    function initAudio() {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+    }
+
+    function playBeep(freq = 880, dur = 0.05) {
+      if (!state.audioEnabled || !audioCtx) return;
+      try {
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.setValueAtTime(0.06, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + dur);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + dur);
+      } catch (e) {
+        console.warn(e);
+      }
+    }
+
+    function toggleAudio() {
+      initAudio();
+      state.audioEnabled = !state.audioEnabled;
+      const icon = document.getElementById('audio-icon');
+      const btn = document.getElementById('btn-audio');
+      if (state.audioEnabled) {
+        icon.setAttribute('data-lucide', 'volume-2');
+        btn.classList.add('text-cyan-300', 'border-cyan-500/40');
+        appendAuditLog('AUDIO', 'Cardiac monitor audio telemetry unmuted');
+      } else {
+        icon.setAttribute('data-lucide', 'volume-x');
+        btn.classList.remove('text-cyan-300', 'border-cyan-500/40');
+        appendAuditLog('AUDIO', 'Cardiac monitor audio muted');
+      }
+      lucide.createIcons();
+    }
+
+    // --- 3. SCENARIO SWITCHING LOGIC ---
+    function setScenario(scen) {
+      state.scenario = scen;
+      const normalBtn = document.getElementById('btn-scen-normal');
+      const tachyBtn = document.getElementById('btn-scen-tachy');
+      const hypoxiaBtn = document.getElementById('btn-scen-hypoxia');
+
+      [normalBtn, tachyBtn, hypoxiaBtn].forEach(b => {
+        b.className = "px-2.5 py-1 text-xs rounded-lg font-medium transition-all text-slate-400 hover:text-white";
+      });
+
+      const ambDanger = document.getElementById('ambient-danger');
+      const ambGlow = document.getElementById('ambient-glow');
+
+      if (scen === 'normal') {
+        state.bpm = 72;
+        state.spo2 = 98;
+        state.temp = 36.7;
+        state.bpSys = 118;
+        state.bpDia = 78;
+        state.riskScore = 0.20;
+        state.mlProbability = 98.4;
+        normalBtn.className = "px-2.5 py-1 text-xs rounded-lg font-medium transition-all bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
+        ambDanger.style.opacity = '0';
+        ambGlow.style.backgroundColor = 'rgba(6, 182, 212, 0.1)';
+        updateRiskHUD(0.20, 'CLINICAL RISK: STABLE', 'emerald', 'Patient vitals are balanced within the normal homeostatic corridor. No deterministic safety rule violations detected.');
+        setRuleState(1, 'PASS', 'emerald');
+        setRuleState(2, 'PASS', 'emerald');
+        setRuleState(3, 'PASS', 'emerald');
+        document.getElementById('rules-pass-count').textContent = "3/3 Pass";
+        document.getElementById('rules-pass-count').className = "text-emerald-400 font-mono-code";
+        appendAuditLog('CLINICAL', 'Telemetry returned to baseline homeostasis');
+      } else if (scen === 'tachy') {
+        state.bpm = 138;
+        state.spo2 = 95;
+        state.temp = 37.9;
+        state.bpSys = 144;
+        state.bpDia = 88;
+        state.riskScore = 0.68;
+        state.mlProbability = 87.5;
+        tachyBtn.className = "px-2.5 py-1 text-xs rounded-lg font-medium transition-all bg-amber-500/20 text-amber-300 border border-amber-500/30";
+        ambDanger.style.opacity = '0.35';
+        ambGlow.style.backgroundColor = 'rgba(245, 158, 11, 0.15)';
+        updateRiskHUD(0.68, 'RISK ELEVATED: TACHYCARDIA', 'amber', 'Sinus tachycardia spike detected (HR > 120 BPM). Compensatory cardiovascular stress accompanied by slight systolic pressure elevation.');
+        setRuleState(1, 'PASS', 'emerald');
+        setRuleState(2, 'TRIGGERED', 'amber');
+        setRuleState(3, 'PASS', 'emerald');
+        document.getElementById('rules-pass-count').textContent = "2/3 Pass";
+        document.getElementById('rules-pass-count').className = "text-amber-400 font-mono-code";
+        appendAuditLog('ALERT', 'Sinus Tachycardia threshold tripped: 138 BPM');
+      } else if (scen === 'hypoxia') {
+        state.bpm = 146;
+        state.spo2 = 87;
+        state.temp = 38.8;
+        state.bpSys = 158;
+        state.bpDia = 96;
+        state.riskScore = 0.98;
+        state.mlProbability = 52.3;
+        hypoxiaBtn.className = "px-2.5 py-1 text-xs rounded-lg font-medium transition-all bg-rose-500/20 text-rose-300 border border-rose-500/30";
+        ambDanger.style.opacity = '0.75';
+        ambGlow.style.backgroundColor = 'rgba(244, 63, 94, 0.22)';
+        updateRiskHUD(0.98, 'CRITICAL: DETERMINISTIC OVERRIDE', 'rose', 'SpO2 level (87%) has breached deterministic safety threshold (< 92%). Rule engine has overridden stochastic ML probability to force immediate emergency protocol.');
+        setRuleState(1, 'BREACH', 'rose');
+        setRuleState(2, 'TRIGGERED', 'rose');
+        setRuleState(3, 'TRIGGERED', 'amber');
+        document.getElementById('rules-pass-count').textContent = "0/3 Pass";
+        document.getElementById('rules-pass-count').className = "text-rose-400 font-mono-code";
+        appendAuditLog('CRITICAL', 'Hypoxia Override Engaged: SpO2 87% < 92%');
+      }
+
+      updateVitalCardsUI();
+      applyScenarioTo3DSpecimen();
+    }
+
+    function setRuleState(index, text, color) {
+      const el = document.getElementById(`rule-item-${index}`);
+      if (!el) return;
+      const statusSpan = el.querySelector('span:last-child');
+      const dotSpan = el.querySelector('span:first-child span');
+      statusSpan.textContent = text;
+      statusSpan.className = `font-bold text-${color}-400`;
+      dotSpan.className = `w-1.5 h-1.5 rounded-full bg-${color}-400 animate-pulse`;
+    }
+
+    function updateRiskHUD(score, title, color, explanation) {
+      const circle = document.getElementById('risk-circle');
+      const pctEl = document.getElementById('risk-score-pct');
+      const titleEl = document.getElementById('risk-title-badge');
+      const explEl = document.getElementById('risk-explanation');
+      const mlEl = document.getElementById('ml-prob');
+
+      const maxOffset = 264;
+      const offset = maxOffset - (score * maxOffset);
+      circle.style.strokeDashoffset = offset;
+
+      const strokeColors = {
+        emerald: '#00f59b',
+        amber: '#f59e0b',
+        rose: '#ff2a5f'
+      };
+      circle.style.stroke = strokeColors[color] || '#00f59b';
+
+      pctEl.textContent = `${Math.round(score * 100)}%`;
+      pctEl.className = `text-2xl sm:text-3xl font-extrabold font-mono-code tracking-tight text-${color}-400`;
+
+      titleEl.textContent = title;
+      titleEl.className = `px-2.5 py-0.5 rounded-full text-xs font-extrabold tracking-wide uppercase bg-${color}-500/20 text-${color}-300 border border-${color}-500/40`;
+
+      explEl.textContent = explanation;
+      mlEl.textContent = `${state.mlProbability}%`;
+    }
+
+    function updateVitalCardsUI() {
+      // HR
+      document.getElementById('val-hr').textContent = state.bpm;
+      document.getElementById('pin-heart-rate').textContent = `${state.bpm} BPM`;
+      const badgeHr = document.getElementById('badge-hr');
+      if (state.bpm > 120) {
+        badgeHr.className = "text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-400 font-bold animate-pulse";
+        badgeHr.textContent = "TACHY";
+      } else {
+        badgeHr.className = "text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold";
+        badgeHr.textContent = "NORMAL";
+      }
+
+      // SpO2
+      document.getElementById('val-spo2').textContent = state.spo2;
+      const badgeSpo2 = document.getElementById('badge-spo2');
+      if (state.spo2 < 92) {
+        badgeSpo2.className = "text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-400 font-bold animate-pulse";
+        badgeSpo2.textContent = "HYPOXIA";
+      } else {
+        badgeSpo2.className = "text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold";
+        badgeSpo2.textContent = "OPTIMAL";
+      }
+
+      // Temp
+      document.getElementById('val-temp').textContent = state.temp.toFixed(1);
+      const badgeTemp = document.getElementById('badge-temp');
+      if (state.temp > 38.0) {
+        badgeTemp.className = "text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 font-bold";
+        badgeTemp.textContent = "PYREXIA";
+      } else {
+        badgeTemp.className = "text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold";
+        badgeTemp.textContent = "NORM";
+      }
+
+      // BP
+      document.getElementById('val-bp').textContent = `${state.bpSys}/${state.bpDia}`;
+      const gaugeBp = document.getElementById('gauge-bp');
+      const width = Math.min(100, Math.max(20, ((state.bpSys - 80) / 100) * 100));
+      gaugeBp.style.width = `${width}%`;
+    }
+
+    function appendAuditLog(category, msg) {
+      const feed = document.getElementById('audit-log-feed');
+      const timeStr = new Date().toTimeString().split(' ')[0];
+      const div = document.createElement('div');
+      div.className = "flex items-start gap-2 text-slate-300 py-0.5 border-b border-white/[0.04]";
+
+      let badgeClass = "text-cyan-400";
+      if (category === 'CRITICAL') badgeClass = "text-rose-400 font-bold";
+      if (category === 'ALERT') badgeClass = "text-amber-400 font-bold";
+      if (category === 'AUDIO') badgeClass = "text-emerald-400";
+
+      div.innerHTML = `
+        <span class="text-slate-500 shrink-0">${timeStr}</span>
+        <span class="${badgeClass} font-semibold shrink-0">[${category}]</span>
+        <span class="truncate">${msg}</span>
+      `;
+      feed.prepend(div);
+      if (feed.children.length > 30) feed.removeChild(feed.lastChild);
+    }
+
+    function clearAuditLog() {
+      document.getElementById('audit-log-feed').innerHTML = '';
+      appendAuditLog('SYSTEM', 'Log buffer cleared by operator');
+    }
+
+    // Default Log Entries
+    setTimeout(() => {
+      appendAuditLog('SYSTEM', 'Biological Specimen Ray-Traced Sub-system Online');
+      appendAuditLog('IOT', 'ESP32 Bio-Telemetry stream active (1000 Hz, 0 jitter)');
+      appendAuditLog('CARDIAC', 'ECG Lead II phase-locked with 3D myocardial mesh');
+    }, 200);
+
+    // --- 4. REAL-TIME CRT OSCILLOSCOPES ---
+    class CRTOscilloscope {
+      constructor(canvasId, beamColor, glowColor, waveType) {
+        this.canvas = document.getElementById(canvasId);
+        this.ctx = this.canvas.getContext('2d');
+        this.beamColor = beamColor;
+        this.glowColor = glowColor;
+        this.waveType = waveType;
+
+        this.sweepX = 0;
+        this.prevY = 0;
+        this.speed = 2.5;
+        this.phase = 0;
+
+        this.resize();
+        window.addEventListener('resize', () => this.resize());
+      }
+
+      resize() {
+        const rect = this.canvas.parentElement.getBoundingClientRect();
+        this.canvas.width = rect.width * window.devicePixelRatio;
+        this.canvas.height = rect.height * window.devicePixelRatio;
+        this.ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+        this.displayWidth = rect.width;
+        this.displayHeight = rect.height;
+        this.prevY = this.displayHeight / 2;
+        this.ctx.fillStyle = '#01040a';
+        this.ctx.fillRect(0, 0, this.displayWidth, this.displayHeight);
+      }
+
+      getECGPoint(t) {
+        t = t % 1.0;
+        if (t > 0.1 && t < 0.2) return 0.15 * Math.sin((t - 0.1) * Math.PI / 0.1);
+        if (t >= 0.28 && t < 0.31) return -0.2 * Math.sin((t - 0.28) * Math.PI / 0.03);
+        if (t >= 0.31 && t < 0.37) return 1.45 * Math.sin((t - 0.31) * Math.PI / 0.06);
+        if (t >= 0.37 && t < 0.42) return -0.35 * Math.sin((t - 0.37) * Math.PI / 0.05);
+        if (t >= 0.52 && t < 0.68) return 0.25 * Math.sin((t - 0.52) * Math.PI / 0.16);
+        return 0;
+      }
+
+      getPPGPoint(t) {
+        t = t % 1.0;
+        if (t < 0.3) return Math.sin(t / 0.3 * Math.PI * 0.5);
+        if (t >= 0.3 && t < 0.5) return 1.0 - 0.4 * Math.sin((t - 0.3) / 0.2 * Math.PI * 0.5);
+        if (t >= 0.5 && t < 0.65) return 0.6 + 0.12 * Math.sin((t - 0.5) / 0.15 * Math.PI);
+        return 0.6 * (1 - (t - 0.65) / 0.35);
+      }
+
+      updateAndDraw() {
+        const bps = state.bpm / 60;
+        this.phase += (bps * 0.016);
+        if (this.phase >= 1.0) {
+          this.phase -= 1.0;
+          if (this.waveType === 'ecg') {
+            playBeep(state.scenario === 'hypoxia' ? 980 : 880, 0.05);
+          }
+        }
+
+        const midY = this.displayHeight * 0.55;
+        let waveValue = 0;
+        let currentY = 0;
+
+        if (this.waveType === 'ecg') {
+          waveValue = this.getECGPoint(this.phase);
+          currentY = midY - (waveValue * this.displayHeight * 0.38);
+        } else {
+          waveValue = this.getPPGPoint(this.phase);
+          currentY = (this.displayHeight * 0.85) - (waveValue * this.displayHeight * 0.55);
+        }
+
+        const nextX = this.sweepX + this.speed;
+
+        this.ctx.fillStyle = 'rgba(1, 4, 10, 0.18)';
+        this.ctx.fillRect(this.sweepX, 0, 24, this.displayHeight);
+
+        this.ctx.save();
+        this.ctx.strokeStyle = this.beamColor;
+        this.ctx.lineWidth = 2.2;
+        this.ctx.shadowColor = this.glowColor;
+        this.ctx.shadowBlur = 12;
+        this.ctx.lineCap = 'round';
+
+        this.ctx.beginPath();
+        this.ctx.moveTo(this.sweepX, this.prevY);
+        this.ctx.lineTo(nextX, currentY);
+        this.ctx.stroke();
+
+        this.ctx.fillStyle = '#ffffff';
+        this.ctx.shadowBlur = 18;
+        this.ctx.shadowColor = '#ffffff';
+        this.ctx.beginPath();
+        this.ctx.arc(nextX, currentY, 2.5, 0, Math.PI * 2);
+        this.ctx.fill();
+
+        this.ctx.restore();
+
+        this.sweepX = nextX;
+        this.prevY = currentY;
+
+        if (this.sweepX >= this.displayWidth) {
+          this.sweepX = 0;
+          this.prevY = currentY;
+        }
+      }
+    }
+
+    let ecgOsc = null;
+    let ppgOsc = null;
+
+    // --- 5. PROCEDURAL 3D BIOLOGICAL SPECIMEN ENGINE (THREE.JS) ---
+    let scene, camera, renderer, controls;
+    let specimenMasterGroup;
+
+    // Organ & System Groups
+    let muscleGroup, neuralGroup, cardioGroup, pulmoGroup;
+    let heartVolumetricGroup, leftVentricle, rightAtrium, aortaMesh, coronaryArteries;
+    let leftLungMesh, rightLungMesh;
+    let neuralPulses = [];
+    let pin3DPositions = {};
+
+    function initThreeBiologicalSpecimen() {
+      const container = document.getElementById('three-container');
+      const width = container.clientWidth;
+      const height = container.clientHeight;
+
+      scene = new THREE.Scene();
+      scene.fog = new THREE.FogExp2(0x010309, 0.05);
+
+      camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100);
+      camera.position.set(0, 1.3, 5.0);
+
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      renderer.setSize(width, height);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      container.appendChild(renderer.domElement);
+
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.05;
+      controls.target.set(0, 1.3, 0);
+      controls.maxDistance = 8.5;
+      controls.minDistance = 1.8;
+      controls.autoRotate = true;
+      controls.autoRotateSpeed = 0.6;
+
+      // Lights
+      const ambLight = new THREE.AmbientLight(0x0a192f, 2.0);
+      scene.add(ambLight);
+
+      const dirLight1 = new THREE.DirectionalLight(0x00f2fe, 1.8);
+      dirLight1.position.set(4, 5, 4);
+      scene.add(dirLight1);
+
+      const dirLight2 = new THREE.DirectionalLight(0xff2a5f, 1.2);
+      dirLight2.position.set(-4, -2, -3);
+      scene.add(dirLight2);
+
+      specimenMasterGroup = new THREE.Group();
+      scene.add(specimenMasterGroup);
+
+      // Create Individual Anatomical Sub-trees
+      muscleGroup = buildMuscularContourSystem();
+      neuralGroup = buildNervousSystem();
+      cardioGroup = buildCardiovascularSystem();
+      pulmoGroup = buildPulmonarySystem();
+
+      specimenMasterGroup.add(muscleGroup);
+      specimenMasterGroup.add(neuralGroup);
+      specimenMasterGroup.add(cardioGroup);
+      specimenMasterGroup.add(pulmoGroup);
+
+      // Anatomical Floor Platform
+      const floorGrid = new THREE.GridHelper(10, 20, 0x00f2fe, 0x071b2d);
+      floorGrid.position.y = -0.8;
+      scene.add(floorGrid);
+
+      // Track anchors in 3D
+      pin3DPositions = {
+        heart: new THREE.Vector3(-0.18, 1.35, 0.28),
+        brain: new THREE.Vector3(0, 2.75, 0),
+        lungs: new THREE.Vector3(0.48, 1.45, 0.1)
+      };
+
+      window.addEventListener('resize', onWindowResize);
+    }
+
+    // --- PROCEDURAL ANATOMICAL GENERATORS ---
+
+    // 1. Translucent Muscular Contour & Deep Fascia
+    function buildMuscularContourSystem() {
+      const group = new THREE.Group();
+
+      // Pectoral / Thoracic Cage Glass Volume
+      const torsoGeo = new THREE.CylinderGeometry(0.95, 0.7, 2.2, 32, 16, true);
+      const torsoMat = new THREE.MeshPhysicalMaterial({
+        color: 0x00f2fe,
+        transparent: true,
+        opacity: 0.14,
+        roughness: 0.15,
+        transmission: 0.75,
+        thickness: 0.8,
+        wireframe: false,
+        side: THREE.DoubleSide
+      });
+      const torsoMesh = new THREE.Mesh(torsoGeo, torsoMat);
+      torsoMesh.position.y = 1.3;
+      group.add(torsoMesh);
+
+      // Muscular Pectoral Contours (Curved surface patches)
+      for (let side of [-1, 1]) {
+        const pecGeo = new THREE.SphereGeometry(0.38, 16, 16, 0, Math.PI, 0, Math.PI * 0.7);
+        const pecMat = new THREE.MeshStandardMaterial({
+          color: 0x1e3a8a,
+          transparent: true,
+          opacity: 0.22,
+          roughness: 0.4,
+          wireframe: true
+        });
+        const pec = new THREE.Mesh(pecGeo, pecMat);
+        pec.position.set(side * 0.38, 1.7, 0.42);
+        pec.rotation.set(-0.3, side * 0.2, side * -0.2);
+        group.add(pec);
+      }
+
+      // Latissimus Dorsi & Trapezius Wireframe Contour
+      for (let i = 0; i < 9; i++) {
+        const ribCurve = new THREE.TorusGeometry(0.85 - (i * 0.03), 0.012, 8, 48, Math.PI * 1.8);
+        const ribMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.25 });
+        const rib = new THREE.Mesh(ribCurve, ribMat);
+        rib.rotation.x = Math.PI / 2;
+        rib.rotation.z = Math.PI * 0.1;
+        rib.position.y = 0.75 + (i * 0.16);
+        group.add(rib);
+      }
+
+      // Cranial Cranium Contour
+      const headGeo = new THREE.SphereGeometry(0.5, 24, 24);
+      headGeo.scale(0.85, 1.05, 0.95);
+      const headMat = new THREE.MeshPhysicalMaterial({
+        color: 0x00f2fe,
+        transparent: true,
+        opacity: 0.12,
+        roughness: 0.1,
+        transmission: 0.8,
+        wireframe: false
+      });
+      const headMesh = new THREE.Mesh(headGeo, headMat);
+      headMesh.position.y = 2.75;
+      group.add(headMesh);
+
+      return group;
+    }
+
+    // 2. Nervous System & Neural Synaptic Action Potentials
+    function buildNervousSystem() {
+      const group = new THREE.Group();
+
+      // Brain Cerebrum / Cortex Dendritic Matrix
+      const cortexGeo = new THREE.IcosahedronGeometry(0.38, 2);
+      const cortexMat = new THREE.MeshBasicMaterial({
+        color: 0xa855f7,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.75
+      });
+      const cortexMesh = new THREE.Mesh(cortexGeo, cortexMat);
+      cortexMesh.position.y = 2.75;
+      group.add(cortexMesh);
+
+      // Spinal Cord (Central Nervous Axon Column)
+      const spineCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 2.5, -0.05),
+        new THREE.Vector3(0, 2.1, -0.15),
+        new THREE.Vector3(0, 1.6, -0.2),
+        new THREE.Vector3(0, 1.0, -0.12),
+        new THREE.Vector3(0, 0.5, -0.05)
+      ]);
+      const spineGeo = new THREE.TubeGeometry(spineCurve, 40, 0.035, 12, false);
+      const spineMat = new THREE.MeshStandardMaterial({
+        color: 0xc084fc,
+        emissive: 0x7e22ce,
+        emissiveIntensity: 0.8,
+        roughness: 0.2
+      });
+      const spineMesh = new THREE.Mesh(spineGeo, spineMat);
+      group.add(spineMesh);
+
+      // Peripheral Branching Nerves (Brachial plexus & Intercostal nerves)
+      const nerveMat = new THREE.LineBasicMaterial({ color: 0x9333ea, transparent: true, opacity: 0.7 });
+
+      for (let i = 0; i < 7; i++) {
+        const yPos = 0.8 + (i * 0.22);
+        for (let side of [-1, 1]) {
+          const points = [
+            new THREE.Vector3(0, yPos, -0.15),
+            new THREE.Vector3(side * 0.25, yPos - 0.02, 0.0),
+            new THREE.Vector3(side * 0.65, yPos - 0.08, 0.2),
+            new THREE.Vector3(side * 0.95, yPos - 0.25, 0.05)
+          ];
+          const nerveCurve = new THREE.CatmullRomCurve3(points);
+          const nerveGeo = new THREE.BufferGeometry().setFromPoints(nerveCurve.getPoints(24));
+          const nerveLine = new THREE.Line(nerveGeo, nerveMat);
+          group.add(nerveLine);
+
+          // Store for pulse traveling animation
+          neuralPulses.push({
+            curve: nerveCurve,
+            progress: Math.random(),
+            speed: 0.4 + Math.random() * 0.5
+          });
+        }
+      }
+
+      // Action Potential Synaptic Pulse Particles
+      const pulseGeo = new THREE.BufferGeometry();
+      const pulsePositions = new Float32Array(neuralPulses.length * 3);
+      pulseGeo.setAttribute('position', new THREE.BufferAttribute(pulsePositions, 3));
+
+      const pulseMat = new THREE.PointsMaterial({
+        color: 0xf3e8ff,
+        size: 0.09,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending
+      });
+      const pulseParticles = new THREE.Points(pulseGeo, pulseMat);
+      group.add(pulseParticles);
+      group.userData.pulseParticles = pulseParticles;
+
+      return group;
+    }
+
+    // 3. Anatomically Beating Multi-Chamber Heart & Vascular Network
+    function buildCardiovascularSystem() {
+      const group = new THREE.Group();
+
+      heartVolumetricGroup = new THREE.Group();
+      heartVolumetricGroup.position.set(-0.16, 1.42, 0.25);
+      heartVolumetricGroup.rotation.set(0.2, 0.25, -0.35);
+
+      // Left Ventricle (Thick Myocardium)
+      const lvGeo = new THREE.SphereGeometry(0.22, 20, 20);
+      lvGeo.scale(0.85, 1.25, 0.85);
+      const lvMat = new THREE.MeshStandardMaterial({
+        color: 0xbe123c,
+        emissive: 0x881337,
+        emissiveIntensity: 0.6,
+        roughness: 0.3
+      });
+      leftVentricle = new THREE.Mesh(lvGeo, lvMat);
+      heartVolumetricGroup.add(leftVentricle);
+
+      // Right Atrium & Ventricle
+      const raGeo = new THREE.SphereGeometry(0.16, 16, 16);
+      raGeo.scale(1.1, 0.95, 0.9);
+      const raMat = new THREE.MeshStandardMaterial({
+        color: 0x1d4ed8, // Venous blood chamber
+        emissive: 0x1e3a8a,
+        emissiveIntensity: 0.4
+      });
+      rightAtrium = new THREE.Mesh(raGeo, raMat);
+      rightAtrium.position.set(0.18, 0.12, -0.05);
+      heartVolumetricGroup.add(rightAtrium);
+
+      // Coronary Arteries (Vessel network tracing over myocardium)
+      coronaryArteries = new THREE.Group();
+      for (let i = 0; i < 5; i++) {
+        const cCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(0, 0.2, 0.15),
+          new THREE.Vector3(-0.08 + (i * 0.04), 0.05, 0.22),
+          new THREE.Vector3(-0.12 + (i * 0.05), -0.15, 0.18),
+          new THREE.Vector3(-0.06 + (i * 0.03), -0.25, 0.08)
+        ]);
+        const cGeo = new THREE.TubeGeometry(cCurve, 18, 0.012, 6, false);
+        const cMat = new THREE.MeshBasicMaterial({ color: 0xff0044 });
+        const cMesh = new THREE.Mesh(cGeo, cMat);
+        coronaryArteries.add(cMesh);
+      }
+      heartVolumetricGroup.add(coronaryArteries);
+      group.add(heartVolumetricGroup);
+
+      // Aorta (Major Arterial Arch)
+      const aortaCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-0.16, 1.55, 0.25),
+        new THREE.Vector3(-0.12, 1.85, 0.2),
+        new THREE.Vector3(-0.02, 1.95, 0.05),
+        new THREE.Vector3(0.04, 1.85, -0.08),
+        new THREE.Vector3(0.04, 0.9, -0.12)
+      ]);
+      const aortaGeo = new THREE.TubeGeometry(aortaCurve, 32, 0.05, 12, false);
+      const aortaMat = new THREE.MeshStandardMaterial({
+        color: 0xe11d48,
+        emissive: 0x9f1239,
+        emissiveIntensity: 0.6,
+        roughness: 0.2
+      });
+      aortaMesh = new THREE.Mesh(aortaGeo, aortaMat);
+      group.add(aortaMesh);
+
+      // Superior & Inferior Vena Cava (Blue Venous Return Trunk)
+      const venaCavaCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0.08, 2.1, -0.02),
+        new THREE.Vector3(0.06, 1.55, 0.12),
+        new THREE.Vector3(0.04, 0.9, -0.05)
+      ]);
+      const vcGeo = new THREE.TubeGeometry(venaCavaCurve, 24, 0.042, 10, false);
+      const vcMat = new THREE.MeshStandardMaterial({
+        color: 0x2563eb,
+        emissive: 0x1d4ed8,
+        emissiveIntensity: 0.5,
+        roughness: 0.3
+      });
+      const vcMesh = new THREE.Mesh(vcGeo, vcMat);
+      group.add(vcMesh);
+
+      // Iliac Arterial Bifurcation (Pelvic arteries)
+      for (let side of [-1, 1]) {
+        const iliacCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(0.04, 0.9, -0.12),
+          new THREE.Vector3(side * 0.25, 0.45, -0.05),
+          new THREE.Vector3(side * 0.42, 0.0, 0.05)
+        ]);
+        const iliacGeo = new THREE.TubeGeometry(iliacCurve, 18, 0.026, 8, false);
+        const iliacMesh = new THREE.Mesh(iliacGeo, aortaMat);
+        group.add(iliacMesh);
+      }
+
+      return group;
+    }
+
+    // 4. Pulmonary Respiratory Tree & Volumetric Lungs
+    function buildPulmonarySystem() {
+      const group = new THREE.Group();
+
+      // Trachea & Mainstem Bronchi
+      const tracheaCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 2.2, 0.05),
+        new THREE.Vector3(0, 1.75, 0.08)
+      ]);
+      const tracheaGeo = new THREE.TubeGeometry(tracheaCurve, 12, 0.038, 10, false);
+      const tracheaMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.3 });
+      const tracheaMesh = new THREE.Mesh(tracheaGeo, tracheaMat);
+      group.add(tracheaMesh);
+
+      // Bronchial Arborization Tree
+      for (let side of [-1, 1]) {
+        const branchCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(0, 1.75, 0.08),
+          new THREE.Vector3(side * 0.22, 1.62, 0.06),
+          new THREE.Vector3(side * 0.45, 1.45, 0.02)
+        ]);
+        const branchGeo = new THREE.TubeGeometry(branchCurve, 12, 0.024, 8, false);
+        const branchMesh = new THREE.Mesh(branchGeo, tracheaMat);
+        group.add(branchMesh);
+      }
+
+      // Left & Right Lung Volumes (Translucent Aerated Tissue)
+      const lungMat = new THREE.MeshPhysicalMaterial({
+        color: 0x06b6d4,
+        transparent: true,
+        opacity: 0.28,
+        roughness: 0.2,
+        transmission: 0.65,
+        wireframe: false
+      });
+
+      const leftLungGeo = new THREE.SphereGeometry(0.36, 20, 20);
+      leftLungGeo.scale(0.8, 1.45, 0.9);
+      leftLungMesh = new THREE.Mesh(leftLungGeo, lungMat);
+      leftLungMesh.position.set(-0.46, 1.45, 0.1);
+      group.add(leftLungMesh);
+
+      const rightLungGeo = new THREE.SphereGeometry(0.39, 20, 20);
+      rightLungGeo.scale(0.85, 1.5, 0.95);
+      rightLungMesh = new THREE.Mesh(rightLungGeo, lungMat);
+      rightLungMesh.position.set(0.48, 1.45, 0.1);
+      group.add(rightLungMesh);
+
+      return group;
+    }
+
+    // --- 6. ANATOMICAL LAYER TOGGLING & SHADERS ---
+    function setAnatomicalLayer(layer) {
+      state.activeLayer = layer;
+
+      const layers = ['all', 'neural', 'cardio', 'pulmo', 'muscle'];
+      layers.forEach(l => {
+        const btn = document.getElementById(`btn-layer-${l}`);
+        if (btn) {
+          if (l === layer) {
+            btn.className = "px-2.5 py-1 text-[11px] rounded-lg font-medium transition-all bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shrink-0";
+          } else {
+            btn.className = "px-2.5 py-1 text-[11px] rounded-lg font-medium transition-all text-slate-400 hover:text-white shrink-0";
+          }
+        }
+      });
+
+      muscleGroup.visible = (layer === 'all' || layer === 'muscle');
+      neuralGroup.visible = (layer === 'all' || layer === 'neural');
+      cardioGroup.visible = (layer === 'all' || layer === 'cardio');
+      pulmoGroup.visible = (layer === 'all' || layer === 'pulmo');
+
+      appendAuditLog('SPECIMEN', `Layer view filtered to [${layer.toUpperCase()}]`);
+    }
+
+    function setRenderMode(mode) {
+      state.renderMode = mode;
+      ['hologram', 'neural', 'xray', 'thermal'].forEach(m => {
+        const b = document.getElementById(`mode-${m}`);
+        if (b) {
+          if (m === mode) {
+            b.className = "px-2 py-0.5 rounded bg-cyan-950/70 text-cyan-300 border border-cyan-500/30 font-semibold";
+          } else {
+            b.className = "px-2 py-0.5 rounded text-slate-400 hover:text-white";
+          }
+        }
+      });
+
+      // Apply shader color scheme across all materials
+      specimenMasterGroup.traverse(child => {
+        if (child.isMesh && child.material) {
+          if (mode === 'xray') {
+            child.material.wireframe = true;
+            child.material.color.setHex(0x38bdf8);
+          } else if (mode === 'neural') {
+            child.material.wireframe = false;
+            if (neuralGroup.children.includes(child)) {
+              child.material.color.setHex(0xe879f9);
+            } else {
+              child.material.color.setHex(0x1e1b4b);
+            }
+          } else if (mode === 'thermal') {
+            child.material.wireframe = false;
+            child.material.color.setHex(0xf59e0b);
+          } else {
+            // Default Hologram
+            child.material.wireframe = false;
+          }
+        }
+      });
+
+      appendAuditLog('SHADER', `Render pipeline updated: [${mode.toUpperCase()}]`);
+    }
+
+    function focusOrgan(organ) {
+      state.focusedOrgan = organ;
+      if (organ === 'heart') {
+        state.camTargetPos = new THREE.Vector3(-0.16, 1.42, 0.25);
+        state.camTargetRadius = 2.4;
+      } else if (organ === 'brain') {
+        state.camTargetPos = new THREE.Vector3(0, 2.75, 0);
+        state.camTargetRadius = 2.2;
+      } else if (organ === 'lungs') {
+        state.camTargetPos = new THREE.Vector3(0.1, 1.45, 0.1);
+        state.camTargetRadius = 2.8;
+      } else {
+        // Whole Body
+        state.camTargetPos = new THREE.Vector3(0, 1.3, 0);
+        state.camTargetRadius = 5.0;
+      }
+      appendAuditLog('CAMERA', `Micro-focus anchored to [${organ.toUpperCase()}]`);
+    }
+
+    function applyScenarioTo3DSpecimen() {
+      if (!aortaMesh || !heartVolumetricGroup) return;
+
+      if (state.scenario === 'hypoxia') {
+        // Cyanotic venous shift: tissues turn deoxygenated purple-indigo
+        aortaMesh.material.color.setHex(0x6b21a8);
+        leftLungMesh.material.color.setHex(0x1e3a8a);
+        rightLungMesh.material.color.setHex(0x1e3a8a);
+        document.getElementById('holo-status').textContent = "CRITICAL HYPOXIC TISSUE PERFUSION";
+        document.getElementById('holo-status').className = "text-rose-400 font-semibold animate-pulse";
+      } else if (state.scenario === 'tachy') {
+        aortaMesh.material.color.setHex(0xf43f5e);
+        document.getElementById('holo-status').textContent = "TACHYCARDIA COMPENSATORY ACCELERATION";
+        document.getElementById('holo-status').className = "text-amber-400 font-semibold";
+      } else {
+        aortaMesh.material.color.setHex(0xe11d48);
+        leftLungMesh.material.color.setHex(0x06b6d4);
+        rightLungMesh.material.color.setHex(0x06b6d4);
+        document.getElementById('holo-status').textContent = "SYNCHRONIZED WITH ECG LEAD II";
+        document.getElementById('holo-status').className = "text-emerald-400 font-semibold";
+      }
+    }
+
+    // --- 7. COORDINATE TRACKING & SCREEN PROJECTION ---
+    function updateOverlayTrackPins() {
+      if (!camera || !renderer) return;
+
+      const container = document.getElementById('three-container');
+      const rect = container.getBoundingClientRect();
+
+      for (let key in pin3DPositions) {
+        const pinEl = document.getElementById(`pin-${key}`);
+        if (!pinEl) continue;
+
+        // Clone world position
+        const worldPos = pin3DPositions[key].clone();
+        if (key === 'heart') {
+          worldPos.y += Math.sin(Date.now() * 0.003) * 0.02;
+        }
+
+        // Project to 2D normalized device coordinates
+        worldPos.project(camera);
+
+        // Check if behind camera
+        if (worldPos.z > 1) {
+          pinEl.style.opacity = '0';
+          continue;
+        }
+
+        const screenX = (worldPos.x * 0.5 + 0.5) * rect.width;
+        const screenY = (-(worldPos.y * 0.5) + 0.5) * rect.height;
+
+        pinEl.style.left = `${screenX}px`;
+        pinEl.style.top = `${screenY}px`;
+        pinEl.style.opacity = '1';
+      }
+
+      // Update camera coordinate badge
+      const coords = document.getElementById('cam-coords');
+      if (coords) {
+        coords.textContent = `${camera.position.x.toFixed(1)}, ${camera.position.y.toFixed(1)}, ${camera.position.z.toFixed(1)}`;
+      }
+    }
+
+    function onWindowResize() {
+      const container = document.getElementById('three-container');
+      if (!container || !renderer || !camera) return;
+      const width = container.clientWidth;
+      const height = container.clientHeight;
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      renderer.setSize(width, height);
+    }
+
+    // --- 8. MASTER ANIMATION LOOP ---
+    let specimenClock = new THREE.Clock();
+
+    function animateMasterLoop() {
+      requestAnimationFrame(animateMasterLoop);
+
+      const delta = specimenClock.getDelta();
+      const elapsed = specimenClock.getElapsedTime();
+
+      // 1. Oscilloscopes Sweep
+      if (ecgOsc) ecgOsc.updateAndDraw();
+      if (ppgOsc) ppgOsc.updateAndDraw();
+
+      // 2. Camera Smooth Interpolation toward target organ
+      if (controls) {
+        controls.target.lerp(state.camTargetPos, 0.04);
+        controls.update();
+      }
+
+      // 3. Heart Volumetric Contraction (Driven by exact BPM)
+      if (heartVolumetricGroup) {
+        const bps = state.bpm / 60;
+        const cardiacCycle = (elapsed * bps * Math.PI * 2) % (Math.PI * 2);
+
+        // Ventricular Systole spike
+        const systoleFactor = Math.sin(cardiacCycle);
+        const contraction = (systoleFactor > 0.3) ? (1.0 + Math.pow(systoleFactor, 3) * 0.28) : 1.0;
+
+        heartVolumetricGroup.scale.set(contraction, contraction * 1.05, contraction);
+
+        // Coronary Artery pulse flash
+        if (coronaryArteries) {
+          const glow = (systoleFactor > 0.4) ? 1.0 : 0.3;
+          coronaryArteries.children.forEach(c => {
+            if (c.material) c.material.color.setRGB(1.0, glow * 0.4, glow * 0.4);
+          });
+        }
+      }
+
+      // 4. Pulmonary Respiration Cycles (Breathing lung volume expansion)
+      const respSpeed = (state.scenario === 'hypoxia') ? 3.2 : 1.8;
+      const lungBreath = 1.0 + Math.sin(elapsed * respSpeed) * 0.12;
+      if (leftLungMesh) leftLungMesh.scale.set(0.8 * lungBreath, 1.45 * lungBreath, 0.9 * lungBreath);
+      if (rightLungMesh) rightLungMesh.scale.set(0.85 * lungBreath, 1.5 * lungBreath, 0.95 * lungBreath);
+
+      // 5. Neural Action Potentials Traveling along Axons
+      if (neuralGroup && neuralGroup.userData.pulseParticles) {
+        const positions = neuralGroup.userData.pulseParticles.geometry.attributes.position.array;
+        const pulseMult = (state.scenario === 'tachy' || state.scenario === 'hypoxia') ? 2.2 : 1.0;
+
+        for (let i = 0; i < neuralPulses.length; i++) {
+          const np = neuralPulses[i];
+          np.progress += (np.speed * pulseMult * delta);
+          if (np.progress > 1.0) np.progress -= 1.0;
+
+          const pt = np.curve.getPoint(np.progress);
+          positions[i * 3] = pt.x;
+          positions[i * 3 + 1] = pt.y;
+          positions[i * 3 + 2] = pt.z;
+        }
+        neuralGroup.userData.pulseParticles.geometry.attributes.position.needsUpdate = true;
+      }
+
+      // 6. Project 3D coordinate pins onto HTML HUD
+      updateOverlayTrackPins();
+
+      // 7. Render Three.js Scene
+      if (renderer && scene && camera) {
+        renderer.render(scene, camera);
+      }
+    }
+
+    // --- 9. AI CLINICAL COPILOT HANDLERS ---
+    function toggleCopilot() {
+      state.isCopilotOpen = !state.isCopilotOpen;
+      const drawer = document.getElementById('copilot-drawer');
+      const backdrop = document.getElementById('drawer-backdrop');
+
+      if (state.isCopilotOpen) {
+        drawer.classList.remove('translate-x-full');
+        backdrop.classList.remove('hidden');
+        setTimeout(() => document.getElementById('copilot-input').focus(), 300);
+      } else {
+        drawer.classList.add('translate-x-full');
+        backdrop.classList.add('hidden');
+      }
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        toggleCopilot();
+      }
+    });
+
+    function sendQuickPrompt(txt) {
+      document.getElementById('copilot-input').value = txt;
+      handleChatSubmit(new Event('submit'));
+    }
+
+    function handleChatSubmit(e) {
+      if (e) e.preventDefault();
+      const input = document.getElementById('copilot-input');
+      const q = input.value.trim();
+      if (!q) return;
+
+      appendChatMessage('user', q);
+      input.value = '';
+
+      setTimeout(() => {
+        let resp = "";
+        if (state.scenario === 'hypoxia') {
+          resp = `**CRITICAL INCIDENT SYNTHESIS:** The 3D specimen indicates severe cyanotic tissue desaturation. SpO2 has dropped to **${state.spo2}%** with heart rate spiking to **${state.bpm} BPM** in tachycardic compensation. The deterministic rule engine has engaged override to prioritize oxygen delivery. **Action Plan:** 1) 100% FiO2 via non-rebreather mask, 2) Arterial line placement for continuous blood gas tension monitoring, 3) Prepare bedside bronchoscopy if airway obstruction is suspected.`;
+        } else if (state.scenario === 'tachy') {
+          resp = `**PERFUSION & RHYTHM REPORT:** Sinus tachycardia detected at **${state.bpm} BPM** with coronary myocardial contraction acceleration. Mean Arterial Pressure (MAP) is currently elevated at **91 mmHg**. The neural pathways indicate sympathetic autonomic overactivation. Recommend 12-lead ECG evaluation and continuous electrolyte monitoring (K+, Mg2+).`;
+        } else {
+          resp = `**HOMEOSTATIC ASSESSMENT:** All physiological systems are operating inside reference bounds. Heart rate is steady at **${state.bpm} BPM**, SpO2 at **${state.spo2}%**, and cerebral action potential propagation is nominal. No clinical intervention indicated.`;
+        }
+        appendChatMessage('ai', resp);
+      }, 550);
+    }
+
+    function appendChatMessage(sender, text) {
+      const container = document.getElementById('copilot-messages');
+      const wrapper = document.createElement('div');
+      wrapper.className = "flex gap-3";
+
+      if (sender === 'user') {
+        wrapper.innerHTML = `
+          <div class="w-6 h-6 rounded-md bg-blue-600/30 border border-blue-400/40 text-blue-200 flex items-center justify-center shrink-0 text-[10px] font-bold">
+            YOU
+          </div>
+          <div class="bg-blue-950/40 border border-blue-500/20 p-3 rounded-xl rounded-tl-none leading-relaxed text-slate-200 shadow-md">
+            ${text}
+          </div>
+        `;
+      } else {
+        wrapper.innerHTML = `
+          <div class="w-6 h-6 rounded-md bg-cyan-500/20 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shrink-0 text-[10px] font-bold">
+            AI
+          </div>
+          <div class="bg-slate-900/90 border border-white/10 p-3.5 rounded-xl rounded-tl-none leading-relaxed text-slate-300 shadow-md">
+            ${text.replace(/\*\*(.*?)\*\*/g, '<strong class="text-white">$1</strong>')}
+          </div>
+        `;
+      }
+
+      container.appendChild(wrapper);
+      container.scrollTop = container.scrollHeight;
+    }
+
+    // --- 10. SYSTEM INITIALIZATION ---
+    window.onload = function() {
+      lucide.createIcons();
+
+      // Initialize 3D Specimen
+      initThreeBiologicalSpecimen();
+
+      // Initialize Oscilloscopes
+      ecgOsc = new CRTOscilloscope('canvas-ecg', '#00f59b', '#00f59b', 'ecg');
+      ppgOsc = new CRTOscilloscope('canvas-ppg', '#00f2fe', '#00f2fe', 'ppg');
+
+      // Start Simulation Loop
+      animateMasterLoop();
+
+      // Random network jitter simulation
+      setInterval(() => {
+        const lat = 10 + Math.floor(Math.random() * 4);
+        document.getElementById('latency-val').textContent = `${lat}ms`;
+      }, 3500);
+    };
+  </script>
+</body>
+</html>

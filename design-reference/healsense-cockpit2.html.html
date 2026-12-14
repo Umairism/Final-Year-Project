@@ -1,0 +1,1278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HealSense Telemetry & Holographic Diagnostic Cockpit</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Three.js (r128) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <!-- OrbitControls -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap');
+
+    :root {
+      --bg-space: #040711;
+      --panel-surface: rgba(11, 17, 32, 0.75);
+      --panel-border: rgba(255, 255, 255, 0.08);
+      --cyan-glow: #00f2fe;
+      --crimson-glow: #ff2a5f;
+      --emerald-glow: #00f59b;
+      --amber-glow: #ffb800;
+    }
+
+    * {
+      box-sizing: border-box;
+      user-select: none;
+    }
+
+    body {
+      background-color: var(--bg-space);
+      font-family: 'Plus Jakarta Sans', sans-serif;
+      color: #e2e8f0;
+      overflow-x: hidden;
+    }
+
+    .font-mono-code {
+      font-family: 'JetBrains+Mono', monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Glass Panels */
+    .glass-panel {
+      background: var(--panel-surface);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--panel-border);
+      box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.5);
+    }
+
+    .glass-panel-elevated {
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.04) 0%, rgba(15, 23, 42, 0.6) 100%);
+      backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    /* Hologram grid overlay */
+    .holo-grid {
+      background-size: 32px 32px;
+      background-image:
+        linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+    }
+
+    /* Scanline CRT simulation */
+    .scanlines {
+      position: relative;
+    }
+    .scanlines::after {
+      content: " ";
+      display: block;
+      position: absolute;
+      top: 0; left: 0; bottom: 0; right: 0;
+      background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.35) 50%);
+      background-size: 100% 3px;
+      z-index: 10;
+      pointer-events: none;
+      opacity: 0.7;
+    }
+
+    /* CRT Phosphor Glow Pulsing */
+    @keyframes pulseGlow {
+      0%, 100% { opacity: 0.85; filter: drop-shadow(0 0 8px currentColor); }
+      50% { opacity: 1; filter: drop-shadow(0 0 16px currentColor); }
+    }
+    .animate-pulse-glow {
+      animation: pulseGlow 2.5s infinite ease-in-out;
+    }
+
+    /* Laser Scanner Beam */
+    @keyframes laserSweep {
+      0% { top: 0%; opacity: 0; }
+      15% { opacity: 0.8; }
+      85% { opacity: 0.8; }
+      100% { top: 98%; opacity: 0; }
+    }
+    .laser-beam {
+      position: absolute;
+      left: 0;
+      width: 100%;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, #00f2fe, #fff, #00f2fe, transparent);
+      box-shadow: 0 0 18px 3px rgba(0, 242, 254, 0.8);
+      animation: laserSweep 3.5s ease-in-out infinite alternate;
+      pointer-events: none;
+    }
+
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+    ::-webkit-scrollbar-track {
+      background: rgba(4, 7, 17, 0.8);
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.15);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(0, 242, 254, 0.4);
+    }
+  </style>
+</head>
+
+<body class="min-h-screen text-slate-100 holo-grid flex flex-col relative selection:bg-cyan-500/30 selection:text-cyan-200">
+
+  <!-- Ambient Cinematic Gradients -->
+  <div class="fixed inset-0 pointer-events-none -z-10 overflow-hidden">
+    <div id="ambient-glow" class="absolute -top-[20%] left-1/4 w-[700px] h-[600px] bg-cyan-600/10 blur-[140px] rounded-full transition-all duration-1000"></div>
+    <div id="ambient-danger" class="absolute bottom-[-10%] right-1/4 w-[650px] h-[550px] bg-rose-600/0 blur-[160px] rounded-full transition-all duration-1000"></div>
+  </div>
+
+  <!-- Top Navigation & Telemetry Health -->
+  <header class="w-full border-b border-white/[0.08] bg-[#070b16]/80 backdrop-blur-xl sticky top-0 z-40 px-4 lg:px-8 py-3.5 flex flex-wrap items-center justify-between gap-4">
+    <!-- Brand & Patient Quick Info -->
+    <div class="flex items-center gap-4">
+      <div class="relative flex items-center justify-center w-10 h-10 rounded-xl bg-gradient-to-tr from-cyan-500/20 to-blue-600/30 border border-cyan-400/40 shadow-[0_0_15px_rgba(0,242,254,0.3)]">
+        <i data-lucide="activity" class="w-5 h-5 text-cyan-400 animate-pulse"></i>
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="font-extrabold text-base tracking-wider bg-clip-text text-transparent bg-gradient-to-r from-white via-slate-200 to-cyan-400">HEALSENSE</span>
+          <span class="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 font-mono-code text-cyan-400 font-semibold tracking-wider">HUD v3.4</span>
+        </div>
+        <p class="text-[11px] text-slate-400 flex items-center gap-2">
+          <span>Patient: <strong class="text-slate-200 font-semibold">Umair Hakeem</strong></span>
+          <span class="text-slate-600">•</span>
+          <span>Age: 24</span>
+          <span class="text-slate-600">•</span>
+          <span>Blood: <strong class="text-rose-400">O+</strong></span>
+        </p>
+      </div>
+    </div>
+
+    <!-- Edge IoT & WebSocket Ticker -->
+    <div class="flex items-center gap-3 sm:gap-6 text-[11px] font-mono-code bg-black/40 px-4 py-2 rounded-xl border border-white/[0.06] overflow-x-auto">
+      <div class="flex items-center gap-2 shrink-0">
+        <span class="relative flex h-2 w-2">
+          <span id="ws-pulse" class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+          <span id="ws-dot" class="relative inline-flex rounded-full h-2 w-2 bg-emerald-400"></span>
+        </span>
+        <span id="ws-status" class="text-emerald-400 font-bold uppercase tracking-wider">WS Live</span>
+      </div>
+      <div class="h-3 w-[1px] bg-white/10 shrink-0"></div>
+      <div class="text-slate-400 shrink-0 flex items-center gap-1.5">
+        <i data-lucide="cpu" class="w-3.5 h-3.5 text-cyan-400"></i>
+        <span>DEVICE: <span class="text-slate-200 font-semibold">ESP32-P001</span></span>
+      </div>
+      <div class="h-3 w-[1px] bg-white/10 shrink-0"></div>
+      <div class="text-slate-400 shrink-0 flex items-center gap-1.5">
+        <i data-lucide="clock" class="w-3.5 h-3.5 text-slate-400"></i>
+        <span>LATENCY: <span id="latency-val" class="text-emerald-400 font-bold">14ms</span></span>
+      </div>
+      <div class="h-3 w-[1px] bg-white/10 shrink-0"></div>
+      <div class="text-slate-400 shrink-0 flex items-center gap-1.5">
+        <i data-lucide="battery-charging" class="w-3.5 h-3.5 text-emerald-400"></i>
+        <span>BATTERY: <span class="text-slate-200">96%</span></span>
+      </div>
+    </div>
+
+    <!-- Actions & Sound Controls -->
+    <div class="flex items-center gap-3">
+      <!-- Scenario Simulator Quick Dropdown -->
+      <div class="flex items-center gap-1.5 bg-slate-900/80 p-1 rounded-xl border border-white/[0.08]">
+        <button onclick="setScenario('normal')" id="btn-scen-normal" class="px-2.5 py-1 text-xs rounded-lg font-medium transition-all bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Stable</button>
+        <button onclick="setScenario('tachy')" id="btn-scen-tachy" class="px-2.5 py-1 text-xs rounded-lg font-medium transition-all text-slate-400 hover:text-amber-300 hover:bg-amber-500/10">Tachycardia</button>
+        <button onclick="setScenario('hypoxia')" id="btn-scen-hypoxia" class="px-2.5 py-1 text-xs rounded-lg font-medium transition-all text-slate-400 hover:text-rose-300 hover:bg-rose-500/10">Hypoxia Crisis</button>
+      </div>
+
+      <!-- Audio Bleep Toggle -->
+      <button onclick="toggleAudio()" id="btn-audio" class="p-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 border border-white/[0.08] transition text-slate-400 hover:text-cyan-300" title="Toggle Biometric Telemetry Audio">
+        <i data-lucide="volume-x" id="audio-icon" class="w-4 h-4"></i>
+      </button>
+
+      <!-- AI Assistant Drawer Toggle -->
+      <button onclick="toggleCopilot()" class="flex items-center gap-2 px-3 py-2 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-medium text-xs shadow-[0_0_20px_rgba(0,242,254,0.35)] transition-all">
+        <i data-lucide="sparkles" class="w-3.5 h-3.5 text-cyan-200 animate-spin" style="animation-duration: 8s;"></i>
+        <span>Copilot</span>
+        <kbd class="hidden sm:inline-block bg-black/30 px-1.5 py-0.5 rounded text-[10px] font-mono-code text-cyan-200 ml-1">⌘K</kbd>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Telemetry Grid View -->
+  <main class="flex-1 p-4 lg:p-6 max-w-[1920px] mx-auto w-full grid grid-cols-1 xl:grid-cols-12 gap-5">
+
+    <!-- LEFT & CENTER COCKPIT: Vitals, Hologram, Risk HUD, and CRT Sweeps (9 cols on XL) -->
+    <section class="xl:col-span-8 flex flex-col gap-5">
+
+      <!-- Top Biometric Vitals Strip -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+
+        <!-- Metric 1: Heart Rate -->
+        <div id="card-hr" class="glass-panel rounded-2xl p-4 transition-all duration-500 relative overflow-hidden group hover:border-cyan-500/40">
+          <div class="absolute top-0 right-0 w-24 h-24 bg-rose-500/10 rounded-full blur-2xl group-hover:bg-rose-500/20 transition-all pointer-events-none"></div>
+          <div class="flex items-center justify-between text-slate-400 mb-2">
+            <span class="text-[11px] font-semibold tracking-wider uppercase text-slate-400 flex items-center gap-1.5">
+              <i data-lucide="heart" class="w-3.5 h-3.5 text-rose-500 animate-pulse"></i> HR
+            </span>
+            <span id="badge-hr" class="text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold">NORMAL</span>
+          </div>
+          <div class="flex items-baseline gap-2">
+            <span id="val-hr" class="text-3xl sm:text-4xl font-extrabold font-mono-code tracking-tight text-white">72</span>
+            <span class="text-xs text-slate-400 font-semibold uppercase">BPM</span>
+          </div>
+          <!-- Sparkline SVG -->
+          <div class="mt-2.5 h-7 w-full overflow-hidden">
+            <svg class="w-full h-full" viewBox="0 0 100 28" preserveAspectRatio="none">
+              <path id="sparkline-hr" d="M0,20 L15,18 L30,22 L45,10 L50,2 L55,25 L65,19 L80,21 L100,18" fill="none" stroke="#f43f5e" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </div>
+          <div class="flex items-center justify-between text-[10px] text-slate-400 mt-1 font-mono-code">
+            <span>Resting: 64</span>
+            <span class="text-rose-400 font-bold">Max: 138</span>
+          </div>
+        </div>
+
+        <!-- Metric 2: Blood Oxygen SpO2 -->
+        <div id="card-spo2" class="glass-panel rounded-2xl p-4 transition-all duration-500 relative overflow-hidden group hover:border-cyan-500/40">
+          <div class="absolute top-0 right-0 w-24 h-24 bg-cyan-500/10 rounded-full blur-2xl group-hover:bg-cyan-500/20 transition-all pointer-events-none"></div>
+          <div class="flex items-center justify-between text-slate-400 mb-2">
+            <span class="text-[11px] font-semibold tracking-wider uppercase text-slate-400 flex items-center gap-1.5">
+              <i data-lucide="wind" class="w-3.5 h-3.5 text-cyan-400"></i> SpO₂
+            </span>
+            <span id="badge-spo2" class="text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold">98% OPTIMAL</span>
+          </div>
+          <div class="flex items-baseline gap-2">
+            <span id="val-spo2" class="text-3xl sm:text-4xl font-extrabold font-mono-code tracking-tight text-cyan-400">98</span>
+            <span class="text-xs text-slate-400 font-semibold">%</span>
+          </div>
+          <!-- Sparkline SVG -->
+          <div class="mt-2.5 h-7 w-full overflow-hidden">
+            <svg class="w-full h-full" viewBox="0 0 100 28" preserveAspectRatio="none">
+              <path id="sparkline-spo2" d="M0,14 L20,12 L40,15 L60,13 L80,14 L100,13" fill="none" stroke="#00f2fe" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </div>
+          <div class="flex items-center justify-between text-[10px] text-slate-400 mt-1 font-mono-code">
+            <span>Threshold: &lt;92%</span>
+            <span class="text-cyan-400 font-semibold">Pi: 4.8%</span>
+          </div>
+        </div>
+
+        <!-- Metric 3: Temperature -->
+        <div id="card-temp" class="glass-panel rounded-2xl p-4 transition-all duration-500 relative overflow-hidden group hover:border-amber-500/40">
+          <div class="absolute top-0 right-0 w-24 h-24 bg-amber-500/10 rounded-full blur-2xl group-hover:bg-amber-500/20 transition-all pointer-events-none"></div>
+          <div class="flex items-center justify-between text-slate-400 mb-2">
+            <span class="text-[11px] font-semibold tracking-wider uppercase text-slate-400 flex items-center gap-1.5">
+              <i data-lucide="thermometer" class="w-3.5 h-3.5 text-amber-400"></i> TEMP
+            </span>
+            <span id="badge-temp" class="text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold">NORM</span>
+          </div>
+          <div class="flex items-baseline gap-2">
+            <span id="val-temp" class="text-3xl sm:text-4xl font-extrabold font-mono-code tracking-tight text-white">36.7</span>
+            <span class="text-xs text-slate-400 font-semibold">°C</span>
+          </div>
+          <!-- Sparkline SVG -->
+          <div class="mt-2.5 h-7 w-full overflow-hidden">
+            <svg class="w-full h-full" viewBox="0 0 100 28" preserveAspectRatio="none">
+              <path id="sparkline-temp" d="M0,16 L30,16 L50,15 L70,16 L100,16" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </div>
+          <div class="flex items-center justify-between text-[10px] text-slate-400 mt-1 font-mono-code">
+            <span>Skin: 34.2°C</span>
+            <span class="text-amber-400 font-medium">Core: 36.7°C</span>
+          </div>
+        </div>
+
+        <!-- Metric 4: Blood Pressure (NIBP) -->
+        <div id="card-bp" class="glass-panel rounded-2xl p-4 transition-all duration-500 relative overflow-hidden group hover:border-blue-500/40">
+          <div class="absolute top-0 right-0 w-24 h-24 bg-blue-500/10 rounded-full blur-2xl group-hover:bg-blue-500/20 transition-all pointer-events-none"></div>
+          <div class="flex items-center justify-between text-slate-400 mb-2">
+            <span class="text-[11px] font-semibold tracking-wider uppercase text-slate-400 flex items-center gap-1.5">
+              <i data-lucide="gauge" class="w-3.5 h-3.5 text-blue-400"></i> NIBP
+            </span>
+            <span id="badge-bp" class="text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold">STABLE</span>
+          </div>
+          <div class="flex items-baseline gap-2">
+            <span id="val-bp" class="text-2xl sm:text-3xl font-extrabold font-mono-code tracking-tight text-white">118/78</span>
+            <span class="text-xs text-slate-400 font-semibold">mmHg</span>
+          </div>
+          <!-- Mini Bar Gauge -->
+          <div class="mt-3.5 h-3 w-full bg-slate-800/80 rounded-full overflow-hidden p-0.5 border border-white/5">
+            <div id="gauge-bp" class="h-full bg-gradient-to-r from-cyan-400 to-blue-500 rounded-full transition-all duration-700" style="width: 55%;"></div>
+          </div>
+          <div class="flex items-center justify-between text-[10px] text-slate-400 mt-3 font-mono-code">
+            <span>MAP: <strong class="text-slate-200">91</strong></span>
+            <span class="text-slate-400">Last Cuff: 2m ago</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Real-Time Cathode Ray Tube (CRT) Oscilloscopes -->
+      <div class="glass-panel rounded-2xl p-4 sm:p-5 flex flex-col gap-4 scanlines relative overflow-hidden">
+        <!-- Header -->
+        <div class="flex flex-wrap items-center justify-between gap-3 relative z-20">
+          <div class="flex items-center gap-3">
+            <div class="w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-[0_0_10px_#00f2fe]"></div>
+            <div>
+              <h2 class="text-xs font-bold tracking-widest uppercase text-slate-200 flex items-center gap-2">
+                <span>Multi-Stream Telemetric Waveforms</span>
+                <span class="px-2 py-0.5 rounded text-[9px] bg-cyan-500/10 text-cyan-300 border border-cyan-500/20 font-mono-code">500 Hz BUFFER</span>
+              </h2>
+              <p class="text-[11px] text-slate-400">True Phosphor Persistence Cathode-Ray Simulation</p>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 font-mono-code text-[11px]">
+            <span class="text-slate-400">SWEEP SPEED:</span>
+            <span class="text-cyan-300 bg-black/40 px-2 py-0.5 rounded border border-white/10">25 mm/s</span>
+            <span class="text-slate-400 ml-2">CALIBRATION:</span>
+            <span class="text-emerald-400 bg-black/40 px-2 py-0.5 rounded border border-white/10">10 mm/mV</span>
+          </div>
+        </div>
+
+        <!-- Waveform 1: ECG Lead II (QRS Complex) -->
+        <div class="flex flex-col gap-1.5 relative">
+          <div class="flex items-center justify-between text-[11px] font-mono-code px-1">
+            <span class="text-emerald-400 font-bold flex items-center gap-1.5">
+              <span class="w-2 h-2 rounded-full bg-emerald-400"></span> ECG LEAD II [mV]
+            </span>
+            <span id="ecg-gain" class="text-slate-400">Filter: Diagnostic (0.05 - 150 Hz)</span>
+          </div>
+          <div class="relative w-full h-28 sm:h-32 bg-[#02050b] rounded-xl border border-emerald-500/20 overflow-hidden shadow-inner">
+            <canvas id="canvas-ecg" class="w-full h-full block"></canvas>
+            <div class="absolute top-2 right-3 text-[10px] font-mono-code text-emerald-400/60 pointer-events-none">
+              SYNCHRONIZED WITH REAL-TIME BPM
+            </div>
+          </div>
+        </div>
+
+        <!-- Waveform 2: Plethysmogram (SpO2 PPG Pulse Wave) -->
+        <div class="flex flex-col gap-1.5 relative">
+          <div class="flex items-center justify-between text-[11px] font-mono-code px-1">
+            <span class="text-cyan-400 font-bold flex items-center gap-1.5">
+              <span class="w-2 h-2 rounded-full bg-cyan-400"></span> PLETH (SpO₂ PPG Waveform)
+            </span>
+            <span class="text-slate-400">IR Channel (940 nm)</span>
+          </div>
+          <div class="relative w-full h-24 bg-[#02050b] rounded-xl border border-cyan-500/20 overflow-hidden shadow-inner">
+            <canvas id="canvas-ppg" class="w-full h-full block"></canvas>
+            <!-- Hypoxia threshold visual boundary indicator -->
+            <div id="spo2-threshold-line" class="absolute left-0 w-full top-[70%] border-b border-dashed border-rose-500/30 flex items-center justify-between px-2 text-[9px] font-mono-code text-rose-400/60 pointer-events-none">
+              <span>CRITICAL HYPOXIA ZONE (&lt;92%)</span>
+              <span>-0.8 mV</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Fused Risk HUD: Deterministic Safety Rules + Deep Learning Probability -->
+      <div id="hud-risk-panel" class="glass-panel-elevated rounded-2xl p-5 border border-white/[0.1] relative overflow-hidden transition-all duration-700">
+        <div class="absolute -right-10 -bottom-10 w-48 h-48 bg-cyan-500/5 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+
+          <!-- Gauge Radial Visualizer -->
+          <div class="flex items-center gap-5">
+            <div class="relative w-24 h-24 sm:w-28 sm:h-28 shrink-0 flex items-center justify-center">
+              <svg class="w-full h-full -rotate-90" viewBox="0 0 100 100">
+                <!-- Outer background circle -->
+                <circle cx="50" cy="50" r="42" stroke="rgba(255,255,255,0.06)" stroke-width="8" fill="none" />
+                <!-- Dynamic progress circle -->
+                <circle id="risk-circle" cx="50" cy="50" r="42" stroke="#00f59b" stroke-width="8" stroke-dasharray="264" stroke-dashoffset="210" stroke-linecap="round" fill="none" class="transition-all duration-700 ease-out" />
+              </svg>
+              <div class="absolute inset-0 flex flex-col items-center justify-center text-center">
+                <span id="risk-score-pct" class="text-2xl sm:text-3xl font-extrabold font-mono-code tracking-tight text-emerald-400">20%</span>
+                <span class="text-[9px] font-bold uppercase tracking-wider text-slate-400">Risk Score</span>
+              </div>
+            </div>
+
+            <div>
+              <div class="flex items-center gap-2 mb-1">
+                <span id="risk-title-badge" class="px-2.5 py-0.5 rounded-full text-xs font-extrabold tracking-wide uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                  CLINICAL RISK: STABLE
+                </span>
+                <span class="text-[11px] font-mono-code text-slate-400">ML Conf: <strong id="ml-prob" class="text-slate-200">98.4%</strong></span>
+              </div>
+              <p id="risk-explanation" class="text-xs text-slate-300 leading-relaxed max-w-xl">
+                Patient vitals are balanced within the normal homeostatic corridor. No deterministic safety rule violations detected. IoT telemetry jitter is nominal.
+              </p>
+            </div>
+          </div>
+
+          <!-- Deterministic Rule Trigger Engine Feed -->
+          <div class="w-full md:w-auto bg-black/40 p-3.5 rounded-xl border border-white/[0.06] flex flex-col gap-2 min-w-[260px]">
+            <span class="text-[10px] uppercase font-bold tracking-widest text-slate-400 flex items-center justify-between">
+              <span>Rule Engine Pipeline</span>
+              <span class="text-emerald-400">3/3 Clear</span>
+            </span>
+            <div id="rule-item-1" class="flex items-center justify-between text-[11px] font-mono-code px-2 py-1 rounded bg-slate-900/60 border border-white/5">
+              <span class="flex items-center gap-1.5 text-slate-300">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> Hypoxia Override (SpO₂ &lt; 92%)
+              </span>
+              <span class="text-emerald-400 font-bold">PASS</span>
+            </div>
+            <div id="rule-item-2" class="flex items-center justify-between text-[11px] font-mono-code px-2 py-1 rounded bg-slate-900/60 border border-white/5">
+              <span class="flex items-center gap-1.5 text-slate-300">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> Tachycardia Spike (&gt; 120 BPM)
+              </span>
+              <span class="text-emerald-400 font-bold">PASS</span>
+            </div>
+            <div id="rule-item-3" class="flex items-center justify-between text-[11px] font-mono-code px-2 py-1 rounded bg-slate-900/60 border border-white/5">
+              <span class="flex items-center gap-1.5 text-slate-300">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> Hyperthermia (&gt; 38.5°C)
+              </span>
+              <span class="text-emerald-400 font-bold">PASS</span>
+            </div>
+          </div>
+
+        </div>
+      </div>
+
+    </section>
+
+    <!-- RIGHT COCKPIT: Interactive 3D Holographic Torso & Diagnostic Log (4 cols on XL) -->
+    <section class="xl:col-span-4 flex flex-col gap-5">
+
+      <!-- 3D Holographic Anatomical Torso HUD Card -->
+      <div class="glass-panel-elevated rounded-2xl p-4 flex flex-col flex-1 min-h-[480px] relative overflow-hidden">
+
+        <!-- Header -->
+        <div class="flex items-center justify-between z-20 mb-2">
+          <div class="flex items-center gap-2">
+            <i data-lucide="scan" class="w-4 h-4 text-cyan-400 animate-spin" style="animation-duration: 12s;"></i>
+            <h3 class="text-xs font-bold uppercase tracking-widest text-slate-200">Holographic Biometric Matrix</h3>
+          </div>
+          <div class="flex items-center gap-1 text-[10px] font-mono-code text-cyan-300 bg-cyan-950/60 px-2 py-0.5 rounded border border-cyan-500/30">
+            <span>DRAG TO ORBIT</span>
+          </div>
+        </div>
+
+        <!-- 3D Three.js Container -->
+        <div id="three-container" class="relative w-full flex-1 rounded-xl bg-gradient-to-b from-[#030712] to-[#020308] border border-cyan-500/20 overflow-hidden flex items-center justify-center">
+          <!-- Laser Scanner Animation Overlay -->
+          <div class="laser-beam"></div>
+
+          <!-- Dynamic Hologram HUD Labels Floating -->
+          <div class="absolute top-3 left-3 z-10 flex flex-col gap-1 text-[10px] font-mono-code pointer-events-none">
+            <span class="text-cyan-400/80">RENDER: WebGL 2.0 Shader</span>
+            <span class="text-slate-400">NODES: 3 Anatomical Anchors</span>
+            <span id="holo-pulse-indicator" class="text-emerald-400 flex items-center gap-1 font-semibold">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span> CARDIAC SYNC ACTIVE
+            </span>
+          </div>
+
+          <!-- Legend overlay bottom -->
+          <div class="absolute bottom-3 left-3 right-3 z-10 flex items-center justify-around bg-black/60 backdrop-blur-md py-1.5 px-3 rounded-lg border border-white/10 text-[10px] font-mono-code">
+            <span class="flex items-center gap-1 text-rose-400">
+              <span class="w-2 h-2 rounded-full bg-rose-500 shadow-[0_0_8px_#f43f5e]"></span> Heart Node
+            </span>
+            <span class="flex items-center gap-1 text-cyan-400">
+              <span class="w-2 h-2 rounded-full bg-cyan-400 shadow-[0_0_8px_#00f2fe]"></span> Pulmo/SpO2
+            </span>
+            <span class="flex items-center gap-1 text-amber-400">
+              <span class="w-2 h-2 rounded-full bg-amber-400 shadow-[0_0_8px_#f59e0b]"></span> Temp Center
+            </span>
+          </div>
+        </div>
+
+        <!-- Interactive Diagnostic Simulation Trigger Bar -->
+        <div class="mt-3.5 bg-black/40 p-3 rounded-xl border border-white/[0.06] flex flex-col gap-2">
+          <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+            <span>Simulate Real-time Clinical Incidents</span>
+            <i data-lucide="flask-conical" class="w-3.5 h-3.5 text-cyan-400"></i>
+          </span>
+          <div class="grid grid-cols-3 gap-2">
+            <button onclick="setScenario('normal')" class="py-2 text-[11px] font-mono-code rounded-lg bg-emerald-950/40 hover:bg-emerald-900/60 text-emerald-300 border border-emerald-500/30 transition flex flex-col items-center">
+              <span class="font-bold">NORMAL</span>
+              <span class="text-[9px] text-emerald-400/80">72 BPM / 98%</span>
+            </button>
+            <button onclick="setScenario('tachy')" class="py-2 text-[11px] font-mono-code rounded-lg bg-amber-950/40 hover:bg-amber-900/60 text-amber-300 border border-amber-500/30 transition flex flex-col items-center">
+              <span class="font-bold">TACHY</span>
+              <span class="text-[9px] text-amber-400/80">136 BPM / 95%</span>
+            </button>
+            <button onclick="setScenario('hypoxia')" class="py-2 text-[11px] font-mono-code rounded-lg bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 border border-rose-500/30 transition flex flex-col items-center">
+              <span class="font-bold">HYPOXIA</span>
+              <span class="text-[9px] text-rose-400/80">142 BPM / 88%</span>
+            </button>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Edge IoT Live Event Audit Feed -->
+      <div class="glass-panel rounded-2xl p-4 flex flex-col gap-3">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+            <i data-lucide="terminal" class="w-3.5 h-3.5 text-cyan-400"></i> Live Telemetry Telemetry Log
+          </span>
+          <button onclick="clearAuditLog()" class="text-[10px] text-slate-400 hover:text-white transition">Clear</button>
+        </div>
+        <div id="audit-log-feed" class="flex flex-col gap-1.5 max-h-40 overflow-y-auto font-mono-code text-[11px] pr-1">
+          <!-- Populated dynamically via JS -->
+        </div>
+      </div>
+
+    </section>
+
+  </main>
+
+  <!-- COLLAPSIBLE AI CLINICAL COPILOT (SLIDE-OVER DRAWER) -->
+  <aside id="copilot-drawer" class="fixed top-0 right-0 h-full w-full sm:w-[460px] bg-[#070b16]/95 backdrop-blur-2xl border-l border-white/10 z-50 transform translate-x-full transition-transform duration-500 ease-out flex flex-col shadow-2xl">
+
+    <!-- Drawer Header -->
+    <div class="p-5 border-b border-white/10 flex items-center justify-between bg-black/30">
+      <div class="flex items-center gap-3">
+        <div class="w-8 h-8 rounded-lg bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center shadow-[0_0_12px_rgba(0,242,254,0.4)]">
+          <i data-lucide="bot" class="w-4 h-4 text-white"></i>
+        </div>
+        <div>
+          <h3 class="text-sm font-bold text-white flex items-center gap-2">
+            <span>HealSense AI Copilot</span>
+            <span class="text-[9px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-mono-code">CLINICAL v2.1</span>
+          </h3>
+          <p class="text-[11px] text-slate-400">Contextual Medical Decision Support & Synthesis</p>
+        </div>
+      </div>
+      <button onclick="toggleCopilot()" class="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 transition">
+        <i data-lucide="x" class="w-5 h-5"></i>
+      </button>
+    </div>
+
+    <!-- Quick Prompt Chips -->
+    <div class="px-5 py-3 border-b border-white/5 flex gap-2 overflow-x-auto bg-black/10">
+      <button onclick="sendQuickPrompt('Analyze hypoxia risk and recommend immediate intervention protocol.')" class="px-2.5 py-1 rounded-full bg-white/5 hover:bg-cyan-500/20 text-slate-300 hover:text-cyan-300 text-[11px] border border-white/10 shrink-0 transition">
+        Hypoxia protocol
+      </button>
+      <button onclick="sendQuickPrompt('Correlate current heart rate spike with temperature drift.')" class="px-2.5 py-1 rounded-full bg-white/5 hover:bg-cyan-500/20 text-slate-300 hover:text-cyan-300 text-[11px] border border-white/10 shrink-0 transition">
+        Correlate HR & Temp
+      </button>
+      <button onclick="sendQuickPrompt('Generate a concise clinical shift-change handoff summary.')" class="px-2.5 py-1 rounded-full bg-white/5 hover:bg-cyan-500/20 text-slate-300 hover:text-cyan-300 text-[11px] border border-white/10 shrink-0 transition">
+        Generate Handoff Note
+      </button>
+    </div>
+
+    <!-- Chat Message Stream -->
+    <div id="copilot-messages" class="flex-1 p-5 overflow-y-auto flex flex-col gap-4 text-xs">
+
+      <!-- AI Welcome Message -->
+      <div class="flex gap-3">
+        <div class="w-6 h-6 rounded-md bg-cyan-500/20 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shrink-0 text-[10px] font-bold">
+          AI
+        </div>
+        <div class="bg-slate-900/90 border border-white/10 p-3.5 rounded-xl rounded-tl-none leading-relaxed text-slate-300 shadow-md">
+          <p class="font-semibold text-slate-100 mb-1 flex items-center gap-1.5 text-cyan-400">
+            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Clinical Telemetry Assistant Ready
+          </p>
+          I am monitoring real-time streaming telemetry from IoT sensor node <strong>ESP32-P001</strong>. All readings pass through deterministic boundary validation and LSTM risk scoring. Ask any diagnostic query or select a preset prompt above.
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Input Footer -->
+    <div class="p-4 border-t border-white/10 bg-black/40">
+      <form onsubmit="handleChatSubmit(event)" class="flex gap-2">
+        <input id="copilot-input" type="text" placeholder="Inquire about telemetry, trends or interventions..." class="flex-1 bg-slate-900/80 border border-white/15 focus:border-cyan-400 focus:outline-none rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 transition" />
+        <button type="submit" class="px-3.5 py-2.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white rounded-xl text-xs font-semibold shadow-md transition flex items-center justify-center">
+          <i data-lucide="send" class="w-4 h-4"></i>
+        </button>
+      </form>
+      <div class="text-[10px] text-slate-400 text-center mt-2">
+        Decision Support System only • Not an autonomous clinical diagnostic tool
+      </div>
+    </div>
+  </aside>
+
+  <!-- Background Backdrop when Copilot is Open -->
+  <div id="drawer-backdrop" onclick="toggleCopilot()" class="fixed inset-0 bg-black/60 backdrop-blur-sm z-40 hidden transition-opacity"></div>
+
+  <!-- JAVASCRIPT: Full Simulation Engine, CRT Oscilloscopes, 3D WebGL, and Sound FX -->
+  <script>
+    // --- 1. STATE DEFINITION ---
+    const state = {
+      scenario: 'normal', // 'normal', 'tachy', 'hypoxia'
+      bpm: 72,
+      spo2: 98,
+      temp: 36.7,
+      bpSys: 118,
+      bpDia: 78,
+      riskScore: 0.20,
+      mlProbability: 98.4,
+      audioEnabled: false,
+      isCopilotOpen: false,
+      lastBeatTime: 0
+    };
+
+    // --- 2. WEB AUDIO API TELEMETRY SYNTHESIS ---
+    let audioCtx = null;
+    function initAudio() {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+    }
+
+    function playBeep(frequency = 880, duration = 0.06, type = 'sine') {
+      if (!state.audioEnabled || !audioCtx) return;
+      try {
+        if (audioCtx.state === 'suspended') {
+          audioCtx.resume();
+        }
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(frequency, audioCtx.currentTime);
+
+        gain.gain.setValueAtTime(0.06, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + duration);
+
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+      } catch (e) {
+        console.warn("Audio Context error:", e);
+      }
+    }
+
+    function toggleAudio() {
+      initAudio();
+      state.audioEnabled = !state.audioEnabled;
+      const icon = document.getElementById('audio-icon');
+      const btn = document.getElementById('btn-audio');
+      if (state.audioEnabled) {
+        icon.setAttribute('data-lucide', 'volume-2');
+        btn.classList.add('text-cyan-300', 'border-cyan-500/40');
+        appendAuditLog('AUDIO', 'Real-time telemetry pulse speaker enabled');
+      } else {
+        icon.setAttribute('data-lucide', 'volume-x');
+        btn.classList.remove('text-cyan-300', 'border-cyan-500/40');
+        appendAuditLog('AUDIO', 'Real-time telemetry pulse muted');
+      }
+      lucide.createIcons();
+    }
+
+    // --- 3. SCENARIO SWITCHING & LOGIC ---
+    function setScenario(scen) {
+      state.scenario = scen;
+      const normalBtn = document.getElementById('btn-scen-normal');
+      const tachyBtn = document.getElementById('btn-scen-tachy');
+      const hypoxiaBtn = document.getElementById('btn-scen-hypoxia');
+
+      [normalBtn, tachyBtn, hypoxiaBtn].forEach(b => {
+        b.className = "px-2.5 py-1 text-xs rounded-lg font-medium transition-all text-slate-400 hover:text-white";
+      });
+
+      const ambDanger = document.getElementById('ambient-danger');
+      const ambGlow = document.getElementById('ambient-glow');
+
+      if (scen === 'normal') {
+        state.bpm = 72;
+        state.spo2 = 98;
+        state.temp = 36.7;
+        state.bpSys = 118;
+        state.bpDia = 78;
+        state.riskScore = 0.20;
+        state.mlProbability = 98.4;
+        normalBtn.className = "px-2.5 py-1 text-xs rounded-lg font-medium transition-all bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
+        ambDanger.style.opacity = '0';
+        ambGlow.style.backgroundColor = 'rgba(6, 182, 212, 0.1)';
+        updateRiskHUD(0.20, 'CLINICAL RISK: STABLE', 'emerald', 'Patient vitals are balanced within the normal homeostatic corridor. No deterministic safety rule violations detected.');
+        setRuleState(1, 'PASS', 'emerald');
+        setRuleState(2, 'PASS', 'emerald');
+        setRuleState(3, 'PASS', 'emerald');
+        appendAuditLog('CLINICAL', 'Telemetry restored to stable homeostasis');
+      } else if (scen === 'tachy') {
+        state.bpm = 136;
+        state.spo2 = 95;
+        state.temp = 37.9;
+        state.bpSys = 142;
+        state.bpDia = 88;
+        state.riskScore = 0.65;
+        state.mlProbability = 89.2;
+        tachyBtn.className = "px-2.5 py-1 text-xs rounded-lg font-medium transition-all bg-amber-500/20 text-amber-300 border border-amber-500/30";
+        ambDanger.style.opacity = '0.3';
+        ambGlow.style.backgroundColor = 'rgba(245, 158, 11, 0.15)';
+        updateRiskHUD(0.65, 'RISK ELEVATED: TACHYCARDIA', 'amber', 'Elevated sinus tachycardia detected (HR > 120 BPM). Hemodynamic compensatory shift noted with mild blood pressure rise.');
+        setRuleState(1, 'PASS', 'emerald');
+        setRuleState(2, 'TRIGGERED', 'amber');
+        setRuleState(3, 'PASS', 'emerald');
+        appendAuditLog('ALERT', 'Sinus Tachycardia threshold tripped: 136 BPM');
+      } else if (scen === 'hypoxia') {
+        state.bpm = 144;
+        state.spo2 = 88;
+        state.temp = 38.6;
+        state.bpSys = 155;
+        state.bpDia = 94;
+        state.riskScore = 0.96;
+        state.mlProbability = 54.1;
+        hypoxiaBtn.className = "px-2.5 py-1 text-xs rounded-lg font-medium transition-all bg-rose-500/20 text-rose-300 border border-rose-500/30";
+        ambDanger.style.opacity = '0.7';
+        ambGlow.style.backgroundColor = 'rgba(244, 63, 94, 0.2)';
+        updateRiskHUD(0.96, 'CRITICAL: DETERMINISTIC OVERRIDE', 'rose', 'SpO2 level (88%) has breached safety protocol threshold (< 92%). Deterministic safety engine has overridden ML probability to force Immediate Critical Risk triage.');
+        setRuleState(1, 'BREACH', 'rose');
+        setRuleState(2, 'TRIGGERED', 'rose');
+        setRuleState(3, 'TRIGGERED', 'amber');
+        appendAuditLog('CRITICAL', 'Deterministic Hypoxia Override: SpO2 88% < 92%');
+      }
+
+      updateVitalCardsUI();
+    }
+
+    function setRuleState(index, text, color) {
+      const el = document.getElementById(`rule-item-${index}`);
+      if (!el) return;
+      const statusSpan = el.querySelector('span:last-child');
+      const dotSpan = el.querySelector('span:first-child span');
+      statusSpan.textContent = text;
+      statusSpan.className = `font-bold text-${color}-400`;
+      dotSpan.className = `w-1.5 h-1.5 rounded-full bg-${color}-400 animate-pulse`;
+    }
+
+    function updateRiskHUD(score, title, color, explanation) {
+      const circle = document.getElementById('risk-circle');
+      const pctEl = document.getElementById('risk-score-pct');
+      const titleEl = document.getElementById('risk-title-badge');
+      const explEl = document.getElementById('risk-explanation');
+      const mlEl = document.getElementById('ml-prob');
+
+      const maxOffset = 264;
+      const offset = maxOffset - (score * maxOffset);
+      circle.style.strokeDashoffset = offset;
+
+      const strokeColors = {
+        emerald: '#00f59b',
+        amber: '#f59e0b',
+        rose: '#ff2a5f'
+      };
+      circle.style.stroke = strokeColors[color] || '#00f59b';
+
+      pctEl.textContent = `${Math.round(score * 100)}%`;
+      pctEl.className = `text-2xl sm:text-3xl font-extrabold font-mono-code tracking-tight text-${color}-400`;
+
+      titleEl.textContent = title;
+      titleEl.className = `px-2.5 py-0.5 rounded-full text-xs font-extrabold tracking-wide uppercase bg-${color}-500/20 text-${color}-300 border border-${color}-500/40`;
+
+      explEl.textContent = explanation;
+      mlEl.textContent = `${state.mlProbability}%`;
+    }
+
+    function updateVitalCardsUI() {
+      // HR
+      document.getElementById('val-hr').textContent = state.bpm;
+      const badgeHr = document.getElementById('badge-hr');
+      if (state.bpm > 120) {
+        badgeHr.className = "text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-400 font-bold animate-pulse";
+        badgeHr.textContent = "CRITICAL";
+      } else {
+        badgeHr.className = "text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold";
+        badgeHr.textContent = "NORMAL";
+      }
+
+      // SpO2
+      document.getElementById('val-spo2').textContent = state.spo2;
+      const badgeSpo2 = document.getElementById('badge-spo2');
+      if (state.spo2 < 92) {
+        badgeSpo2.className = "text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-400 font-bold animate-pulse";
+        badgeSpo2.textContent = "HYPOXIA";
+      } else {
+        badgeSpo2.className = "text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold";
+        badgeSpo2.textContent = "OPTIMAL";
+      }
+
+      // Temp
+      document.getElementById('val-temp').textContent = state.temp.toFixed(1);
+      const badgeTemp = document.getElementById('badge-temp');
+      if (state.temp > 38.0) {
+        badgeTemp.className = "text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 font-bold";
+        badgeTemp.textContent = "PYREXIA";
+      } else {
+        badgeTemp.className = "text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold";
+        badgeTemp.textContent = "NORM";
+      }
+
+      // BP
+      document.getElementById('val-bp').textContent = `${state.bpSys}/${state.bpDia}`;
+      const gaugeBp = document.getElementById('gauge-bp');
+      const width = Math.min(100, Math.max(20, ((state.bpSys - 80) / 100) * 100));
+      gaugeBp.style.width = `${width}%`;
+    }
+
+    // --- 4. AUDIT FEED LOGGER ---
+    function appendAuditLog(category, msg) {
+      const feed = document.getElementById('audit-log-feed');
+      const timeStr = new Date().toTimeString().split(' ')[0];
+      const div = document.createElement('div');
+      div.className = "flex items-start gap-2 text-slate-300 py-0.5 border-b border-white/[0.04]";
+
+      let badgeClass = "text-cyan-400";
+      if (category === 'CRITICAL') badgeClass = "text-rose-400 font-bold";
+      if (category === 'ALERT') badgeClass = "text-amber-400 font-bold";
+      if (category === 'AUDIO') badgeClass = "text-emerald-400";
+
+      div.innerHTML = `
+        <span class="text-slate-500 shrink-0">${timeStr}</span>
+        <span class="${badgeClass} font-semibold shrink-0">[${category}]</span>
+        <span class="truncate">${msg}</span>
+      `;
+      feed.prepend(div);
+      if (feed.children.length > 30) feed.removeChild(feed.lastChild);
+    }
+
+    function clearAuditLog() {
+      document.getElementById('audit-log-feed').innerHTML = '';
+      appendAuditLog('SYSTEM', 'Log buffer cleared by operator');
+    }
+
+    // Initialize default log entries
+    setTimeout(() => {
+      appendAuditLog('SYSTEM', 'HealSense Core Telemetry Bus initialized');
+      appendAuditLog('IOT', 'ESP32-P001 connected via WebSocket WSS (Port 443)');
+      appendAuditLog('ML', 'LSTM Risk Model weights synchronized (ver 4.2)');
+    }, 200);
+
+    // --- 5. TRUE PHOSPHOR CRT OSCILLOSCOPE SIMULATOR ---
+    class CRTOscilloscope {
+      constructor(canvasId, beamColor, glowColor, waveType) {
+        this.canvas = document.getElementById(canvasId);
+        this.ctx = this.canvas.getContext('2d');
+        this.beamColor = beamColor;
+        this.glowColor = glowColor;
+        this.waveType = waveType; // 'ecg' or 'ppg'
+
+        this.sweepX = 0;
+        this.prevY = 0;
+        this.speed = 2.4;
+        this.fadeAlpha = 0.055;
+        this.phase = 0;
+
+        this.resize();
+        window.addEventListener('resize', () => this.resize());
+      }
+
+      resize() {
+        const rect = this.canvas.parentElement.getBoundingClientRect();
+        this.canvas.width = rect.width * window.devicePixelRatio;
+        this.canvas.height = rect.height * window.devicePixelRatio;
+        this.ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+        this.displayWidth = rect.width;
+        this.displayHeight = rect.height;
+        this.prevY = this.displayHeight / 2;
+
+        // Dark phosphor CRT background
+        this.ctx.fillStyle = '#02050b';
+        this.ctx.fillRect(0, 0, this.displayWidth, this.displayHeight);
+      }
+
+      // Mathematical QRS Complex synthesis
+      getECGPoint(t) {
+        t = t % 1.0;
+        // P-wave
+        if (t > 0.1 && t < 0.2) {
+          return 0.15 * Math.sin((t - 0.1) * Math.PI / 0.1);
+        }
+        // Q-drop
+        if (t >= 0.28 && t < 0.31) {
+          return -0.2 * Math.sin((t - 0.28) * Math.PI / 0.03);
+        }
+        // R-Peak (Main spike)
+        if (t >= 0.31 && t < 0.37) {
+          return 1.4 * Math.sin((t - 0.31) * Math.PI / 0.06);
+        }
+        // S-drop
+        if (t >= 0.37 && t < 0.42) {
+          return -0.35 * Math.sin((t - 0.37) * Math.PI / 0.05);
+        }
+        // T-wave
+        if (t >= 0.52 && t < 0.68) {
+          return 0.25 * Math.sin((t - 0.52) * Math.PI / 0.16);
+        }
+        return 0;
+      }
+
+      // Photoplethysmogram (PPG) pulse wave with dicrotic notch
+      getPPGPoint(t) {
+        t = t % 1.0;
+        if (t < 0.3) {
+          return Math.sin(t / 0.3 * Math.PI * 0.5);
+        } else if (t >= 0.3 && t < 0.5) {
+          // Descent to dicrotic notch
+          return 1.0 - 0.4 * Math.sin((t - 0.3) / 0.2 * Math.PI * 0.5);
+        } else if (t >= 0.5 && t < 0.65) {
+          // Secondary rebound (dicrotic wave)
+          return 0.6 + 0.12 * Math.sin((t - 0.5) / 0.15 * Math.PI);
+        } else {
+          // Diastolic decay
+          const frac = (t - 0.65) / 0.35;
+          return 0.6 * (1 - frac);
+        }
+      }
+
+      updateAndDraw() {
+        const bps = state.bpm / 60; // beats per second
+        this.phase += (bps * 0.016);
+        if (this.phase >= 1.0) {
+          this.phase -= 1.0;
+          // Trigger audio beep when R-peak hits
+          if (this.waveType === 'ecg') {
+            playBeep(state.scenario === 'hypoxia' ? 980 : 880, 0.05);
+          }
+        }
+
+        const midY = this.displayHeight * 0.55;
+        let waveValue = 0;
+
+        if (this.waveType === 'ecg') {
+          waveValue = this.getECGPoint(this.phase);
+          const amp = this.displayHeight * 0.38;
+          var currentY = midY - (waveValue * amp);
+        } else {
+          waveValue = this.getPPGPoint(this.phase);
+          const amp = this.displayHeight * 0.55;
+          var currentY = (this.displayHeight * 0.85) - (waveValue * amp);
+        }
+
+        const nextX = this.sweepX + this.speed;
+
+        // Phosphor erasing sweep head
+        this.ctx.fillStyle = 'rgba(2, 5, 11, 0.18)';
+        this.ctx.fillRect(this.sweepX, 0, 24, this.displayHeight);
+
+        // Draw phosphor line
+        this.ctx.save();
+        this.ctx.strokeStyle = this.beamColor;
+        this.ctx.lineWidth = 2.2;
+        this.ctx.shadowColor = this.glowColor;
+        this.ctx.shadowBlur = 12;
+        this.ctx.lineCap = 'round';
+
+        this.ctx.beginPath();
+        this.ctx.moveTo(this.sweepX, this.prevY);
+        this.ctx.lineTo(nextX, currentY);
+        this.ctx.stroke();
+
+        // High intensity phosphor head dot
+        this.ctx.fillStyle = '#ffffff';
+        this.ctx.shadowBlur = 18;
+        this.ctx.shadowColor = '#ffffff';
+        this.ctx.beginPath();
+        this.ctx.arc(nextX, currentY, 2.5, 0, Math.PI * 2);
+        this.ctx.fill();
+
+        this.ctx.restore();
+
+        this.sweepX = nextX;
+        this.prevY = currentY;
+
+        // Loop sweep
+        if (this.sweepX >= this.displayWidth) {
+          this.sweepX = 0;
+          this.prevY = currentY;
+        }
+      }
+    }
+
+    let ecgOsc = null;
+    let ppgOsc = null;
+
+    // --- 6. THREE.JS 3D HOLOGRAPHIC ANATOMICAL TORSO & NODES ---
+    let scene, camera, renderer, controls;
+    let torsoGroup, heartNodeMesh, lungLeftMesh, lungRightMesh, tempNodeMesh;
+    let scanGridMesh;
+
+    function initThreeHologram() {
+      const container = document.getElementById('three-container');
+      const width = container.clientWidth;
+      const height = container.clientHeight;
+
+      scene = new THREE.Scene();
+      scene.fog = new THREE.FogExp2(0x02050e, 0.04);
+
+      camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100);
+      camera.position.set(0, 1.2, 5.2);
+
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      renderer.setSize(width, height);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      container.appendChild(renderer.domElement);
+
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.05;
+      controls.maxDistance = 8;
+      controls.minDistance = 2.5;
+      controls.autoRotate = true;
+      controls.autoRotateSpeed = 0.8;
+
+      torsoGroup = new THREE.Group();
+      scene.add(torsoGroup);
+
+      // Procedural Wireframe Torso Silhouette
+      const torsoGeo = new THREE.CylinderGeometry(1.1, 0.75, 2.6, 24, 20, true);
+      const torsoMat = new THREE.MeshBasicMaterial({
+        color: 0x00f2fe,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.14
+      });
+      const torsoMesh = new THREE.Mesh(torsoGeo, torsoMat);
+      torsoMesh.position.y = 0.9;
+      torsoGroup.add(torsoMesh);
+
+      // Rib cage lattice rings
+      for (let i = 0; i < 6; i++) {
+        const ringGeo = new THREE.TorusGeometry(0.95 - (i * 0.04), 0.015, 8, 36);
+        const ringMat = new THREE.MeshBasicMaterial({ color: 0x00f2fe, transparent: true, opacity: 0.25 });
+        const ring = new THREE.Mesh(ringGeo, ringMat);
+        ring.rotation.x = Math.PI / 2;
+        ring.position.y = 0.5 + (i * 0.22);
+        torsoGroup.add(ring);
+      }
+
+      // Holographic Floor Grid
+      const grid = new THREE.GridHelper(10, 20, 0x00f2fe, 0x0b253a);
+      grid.position.y = -0.5;
+      scene.add(grid);
+
+      // CARDIAC NODE (Heart)
+      const heartGeo = new THREE.SphereGeometry(0.24, 16, 16);
+      const heartMat = new THREE.MeshBasicMaterial({
+        color: 0xff2a5f,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.85
+      });
+      heartNodeMesh = new THREE.Mesh(heartGeo, heartMat);
+      heartNodeMesh.position.set(-0.25, 1.25, 0.3);
+      torsoGroup.add(heartNodeMesh);
+
+      // Inner cardiac core glow
+      const heartCoreGeo = new THREE.SphereGeometry(0.12, 12, 12);
+      const heartCoreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      const heartCore = new THREE.Mesh(heartCoreGeo, heartCoreMat);
+      heartNodeMesh.add(heartCore);
+
+      // PULMONARY NODES (SpO2 / Lungs)
+      const lungGeo = new THREE.SphereGeometry(0.2, 12, 12);
+      const lungMat = new THREE.MeshBasicMaterial({
+        color: 0x00f2fe,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.7
+      });
+      lungLeftMesh = new THREE.Mesh(lungGeo, lungMat);
+      lungLeftMesh.position.set(-0.55, 1.2, 0.1);
+      torsoGroup.add(lungLeftMesh);
+
+      lungRightMesh = new THREE.Mesh(lungGeo, lungMat);
+      lungRightMesh.position.set(0.55, 1.2, 0.1);
+      torsoGroup.add(lungRightMesh);
+
+      // TEMPERATURE CRANIAL NODE
+      const tempGeo = new THREE.OctahedronGeometry(0.16, 1);
+      const tempMat = new THREE.MeshBasicMaterial({
+        color: 0xffb800,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.8
+      });
+      tempNodeMesh = new THREE.Mesh(tempGeo, tempMat);
+      tempNodeMesh.position.set(0, 2.3, 0.1);
+      torsoGroup.add(tempNodeMesh);
+
+      // Particle Vortex around Torso
+      const particleCount = 220;
+      const pGeo = new THREE.BufferGeometry();
+      const pPositions = new Float32Array(particleCount * 3);
+
+      for (let i = 0; i < particleCount * 3; i += 3) {
+        const radius = 1.2 + Math.random() * 1.0;
+        const theta = Math.random() * Math.PI * 2;
+        pPositions[i] = Math.cos(theta) * radius;
+        pPositions[i + 1] = (Math.random() * 3.0) - 0.5;
+        pPositions[i + 2] = Math.sin(theta) * radius;
+      }
+      pGeo.setAttribute('position', new THREE.BufferAttribute(pPositions, 3));
+
+      const pMat = new THREE.PointsMaterial({
+        color: 0x00f2fe,
+        size: 0.04,
+        transparent: true,
+        opacity: 0.6
+      });
+      const particleSystem = new THREE.Points(pGeo, pMat);
+      torsoGroup.add(particleSystem);
+
+      // Window resize handling
+      window.addEventListener('resize', onWindowResize);
+    }
+
+    function onWindowResize() {
+      const container = document.getElementById('three-container');
+      if (!container || !renderer || !camera) return;
+      const width = container.clientWidth;
+      const height = container.clientHeight;
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      renderer.setSize(width, height);
+    }
+
+    // --- 7. ANIMATION MASTER LOOP ---
+    let clock = new THREE.Clock();
+
+    function animateMaster() {
+      requestAnimationFrame(animateMaster);
+
+      const delta = clock.getDelta();
+      const elapsed = clock.getElapsedTime();
+
+      // Update Oscilloscopes
+      if (ecgOsc) ecgOsc.updateAndDraw();
+      if (ppgOsc) ppgOsc.updateAndDraw();
+
+      // Update 3D Hologram
+      if (controls) controls.update();
+
+      if (torsoGroup) {
+        // Hologram idle floating
+        torsoGroup.position.y = Math.sin(elapsed * 1.5) * 0.06;
+
+        // Cardiac pulsation sync with BPM
+        const beatFreq = (state.bpm / 60) * Math.PI * 2;
+        const pulseScale = 1.0 + (Math.sin(elapsed * beatFreq) > 0.4 ? 0.35 : 0.0);
+        if (heartNodeMesh) {
+          heartNodeMesh.scale.set(pulseScale, pulseScale, pulseScale);
+          // Color shift if crisis
+          if (state.scenario === 'hypoxia') {
+            heartNodeMesh.material.color.setHex(0xff0044);
+          } else {
+            heartNodeMesh.material.color.setHex(0xff2a5f);
+          }
+        }
+
+        // Pulmonary respiration expansion
+        const respScale = 1.0 + Math.sin(elapsed * 2.0) * 0.15;
+        if (lungLeftMesh) lungLeftMesh.scale.set(respScale, respScale, respScale);
+        if (lungRightMesh) lungRightMesh.scale.set(respScale, respScale, respScale);
+
+        // Temp Node Rotation
+        if (tempNodeMesh) {
+          tempNodeMesh.rotation.y += 0.03;
+          tempNodeMesh.rotation.x += 0.01;
+        }
+      }
+
+      if (renderer && scene && camera) {
+        renderer.render(scene, camera);
+      }
+    }
+
+    // --- 8. AI COPILOT INTERACTION ---
+    function toggleCopilot() {
+      state.isCopilotOpen = !state.isCopilotOpen;
+      const drawer = document.getElementById('copilot-drawer');
+      const backdrop = document.getElementById('drawer-backdrop');
+
+      if (state.isCopilotOpen) {
+        drawer.classList.remove('translate-x-full');
+        backdrop.classList.remove('hidden');
+        setTimeout(() => document.getElementById('copilot-input').focus(), 300);
+      } else {
+        drawer.classList.add('translate-x-full');
+        backdrop.classList.add('hidden');
+      }
+    }
+
+    // Keyboard shortcut (Cmd+K / Ctrl+K)
+    window.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        toggleCopilot();
+      }
+    });
+
+    function sendQuickPrompt(promptText) {
+      document.getElementById('copilot-input').value = promptText;
+      handleChatSubmit(new Event('submit'));
+    }
+
+    function handleChatSubmit(e) {
+      if (e) e.preventDefault();
+      const input = document.getElementById('copilot-input');
+      const query = input.value.trim();
+      if (!query) return;
+
+      appendChatMessage('user', query);
+      input.value = '';
+
+      // Simulated AI Streaming Analysis Response
+      setTimeout(() => {
+        let response = "";
+        if (state.scenario === 'hypoxia') {
+          response = `**EMERGENCY CLINICAL SYNTHESIS:** Current SpO2 is **${state.spo2}%** with severe sinus tachycardia (**${state.bpm} BPM**). The deterministic safety rule has superseded the stochastic model due to hypoxia threshold breach (< 92%). Recommended actions: 1) Titrate O2 delivery via non-rebreather mask to 12 L/min, 2) Auscultate bilateral lung fields for bronchospasm or pulmonary edema, 3) Prepare arterial blood gas (ABG) panel.`;
+        } else if (state.scenario === 'tachy') {
+          response = `**DIAGNOSTIC NOTICE:** Sinus tachycardia detected at **${state.bpm} BPM** with blood pressure trending to **${state.bpSys}/${state.bpDia} mmHg**. SpO2 remains compensatory at ${state.spo2}%. Rule Engine has flagged mild hemodynamic stress. Recommend 12-lead ECG snapshot to verify rhythm morphology and check serum electrolytes.`;
+        } else {
+          response = `**STATUS REPORT:** Patient telemetry is stable. HR is **${state.bpm} BPM**, SpO2 is optimal at **${state.spo2}%**, and core temperature is **${state.temp}°C**. IoT sensor jitter is nominal with 14ms latency. No intervention required.`;
+        }
+        appendChatMessage('ai', response);
+      }, 600);
+    }
+
+    function appendChatMessage(sender, text) {
+      const container = document.getElementById('copilot-messages');
+      const wrapper = document.createElement('div');
+      wrapper.className = "flex gap-3";
+
+      if (sender === 'user') {
+        wrapper.innerHTML = `
+          <div class="w-6 h-6 rounded-md bg-blue-600/30 border border-blue-400/40 text-blue-200 flex items-center justify-center shrink-0 text-[10px] font-bold">
+            YOU
+          </div>
+          <div class="bg-blue-950/40 border border-blue-500/20 p-3 rounded-xl rounded-tl-none leading-relaxed text-slate-200 shadow-md">
+            ${text}
+          </div>
+        `;
+      } else {
+        wrapper.innerHTML = `
+          <div class="w-6 h-6 rounded-md bg-cyan-500/20 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shrink-0 text-[10px] font-bold">
+            AI
+          </div>
+          <div class="bg-slate-900/90 border border-white/10 p-3.5 rounded-xl rounded-tl-none leading-relaxed text-slate-300 shadow-md">
+            ${text.replace(/\*\*(.*?)\*\*/g, '<strong class="text-white">$1</strong>')}
+          </div>
+        `;
+      }
+
+      container.appendChild(wrapper);
+      container.scrollTop = container.scrollHeight;
+    }
+
+    // --- 9. WINDOW ONLOAD INITIALIZATION ---
+    window.onload = function () {
+      lucide.createIcons();
+
+      // Initialize Three.js Hologram
+      initThreeHologram();
+
+      // Initialize CRT Oscilloscopes
+      ecgOsc = new CRTOscilloscope('canvas-ecg', '#00f59b', '#00f59b', 'ecg');
+      ppgOsc = new CRTOscilloscope('canvas-ppg', '#00f2fe', '#00f2fe', 'ppg');
+
+      // Start Master Animation Loop
+      animateMaster();
+
+      // Periodic latency flutter simulation
+      setInterval(() => {
+        const lat = 12 + Math.floor(Math.random() * 6);
+        document.getElementById('latency-val').textContent = `${lat}ms`;
+      }, 3000);
+    };
+  </script>
+</body>
+</html>
