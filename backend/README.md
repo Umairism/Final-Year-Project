@@ -310,6 +310,11 @@ Configuration is managed through environment variables in the .env file. Key set
 
 **GEMINI_MODEL**: Gemini model name to use
 
+**EMAILJS_SERVICE_ID**, **EMAILJS_TEMPLATE_ID**, **EMAILJS_PUBLIC_KEY**, and
+**EMAILJS_PRIVATE_KEY**: EmailJS delivery configuration. Keep the private key
+and AI provider keys in backend secrets only; never place them in frontend or
+Netlify variables.
+
 ### Machine Learning
 
 **LSTM_MODEL_PATH**: Path to trained LSTM model file
@@ -317,6 +322,18 @@ Configuration is managed through environment variables in the .env file. Key set
 **SCALER_PATH**: Path to fitted feature scaler
 
 **MODEL_VERSION**: Current model version in use
+
+The shipped model is `v1.2.0`. It was trained on hourly observations and
+expects 48 hourly buckets of context to create a 24-step, 10-channel input
+(five scaled vital values plus five measurement-age channels). ESP32 telemetry
+is still stored at its original cadence; only completed hourly buckets are
+passed to the LSTM. Heart rate, SpO₂, and temperature are averaged per hour,
+blood pressure uses the latest available measurement, and empty hours are
+retained for the staleness channels. Deterministic safety rules continue to run
+on each incoming reading.
+
+The v1.2.0 labels are rules-derived proxy labels, not clinical outcomes. The
+model is intended for research/demo validation and is not a diagnostic tool.
 
 ### Alert Configuration
 

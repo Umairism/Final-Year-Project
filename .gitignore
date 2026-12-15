@@ -6,6 +6,8 @@
 !.env.sample
 **/.env
 **/.env.*
+!**/.env.example
+!**/.env.sample
 **/kaggle.json
 
 # Python
@@ -107,3 +109,7 @@ Thumbs.db
 .fake
 .opencode/
 Collab_Notebook_Results/
+
+# Firmware local config
+**/healsense_local_config.h
+!**/healsense_local_config.example.h

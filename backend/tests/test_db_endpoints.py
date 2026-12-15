@@ -1,11 +1,20 @@
 """
 Quick test script to verify database endpoints are working
 """
-import requests
 import json
+import os
 
-BASE_URL = "http://localhost:5000/api/v1"
+import pytest
+import requests
 
+pytestmark = pytest.mark.skipif(
+    os.getenv("HEALSENSE_RUN_LIVE_HTTP_TESTS") != "1",
+    reason="requires a running local backend; set HEALSENSE_RUN_LIVE_HTTP_TESTS=1 to run",
+)
+
+BASE_URL = os.getenv(
+    "HEALSENSE_TEST_BASE_URL", "http://localhost:5000/api/v1"
+)
 
 def print_response(title, response):
     print(f"\n{'='*60}")

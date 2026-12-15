@@ -18,12 +18,33 @@ describe('AI helpers and safe rendering', () => {
     expect(container.textContent).toContain('<script>alert(1)</script>');
   });
 
+
+  it('maps diagnostic categories to truthful copy', async () => {
+    vi.spyOn(aiApi, 'getProviders').mockResolvedValue({ openai: { configured: false, model: 'x' }, gemini: { configured: true, model: 'm' } });
+
+    // Auth or permission
+    vi.spyOn(aiApi, 'askPatientAssistant').mockRejectedValueOnce(Object.assign(new Error(), { status: 502, detail: { error: 'gemini_upstream_error', category: 'auth_or_permission', retryable: false } }));
+    const { rerender } = render(wrap(<PatientAssistantPanel patientId="P001" />));
+    let input = await screen.findByPlaceholderText(/Ask about/); fireEvent.change(input, { target: { value: 'q1' } }); fireEvent.click(screen.getByText('Send'));
+    await waitFor(() => expect(screen.getByText(/configuration or authorisation problem/)).toBeInTheDocument());
+
+    // Quota
+    vi.spyOn(aiApi, 'askPatientAssistant').mockRejectedValueOnce(Object.assign(new Error(), { status: 502, detail: { error: 'gemini_upstream_error', category: 'quota_or_rate_limit', retryable: true } }));
+    fireEvent.change(input, { target: { value: 'q2' } }); fireEvent.click(screen.getByText('Send'));
+    await waitFor(() => expect(screen.getByText(/quota exceeded/)).toBeInTheDocument());
+
+    // Model not found
+    vi.spyOn(aiApi, 'askPatientAssistant').mockRejectedValueOnce(Object.assign(new Error(), { status: 502, detail: { error: 'gemini_upstream_error', category: 'model_not_found', retryable: false } }));
+    fireEvent.change(input, { target: { value: 'q3' } }); fireEvent.click(screen.getByText('Send'));
+    await waitFor(() => expect(screen.getByText(/model configuration problem/)).toBeInTheDocument());
+  });
+
   it('maps AI error classes without exposing raw details', async () => {
     vi.spyOn(aiApi, 'getProviders').mockResolvedValue({ openai: { configured: false, model: 'x' }, gemini: { configured: true, model: 'm' } });
     vi.spyOn(aiApi, 'askPatientAssistant').mockRejectedValue(Object.assign(new Error('raw'), { status: 502, detail: { error: 'gemini_upstream_error', raw: 'secret' } }));
     render(wrap(<PatientAssistantPanel patientId="P001" />));
     const input = await screen.findByPlaceholderText(/Ask about/); fireEvent.change(input, { target: { value: 'test' } }); fireEvent.click(screen.getByText('Send'));
-    await waitFor(() => expect(screen.getByText(/Gemini is temporarily unavailable/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/temporarily unavailable/)).toBeInTheDocument());
   });
 });
 

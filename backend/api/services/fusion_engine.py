@@ -206,7 +206,8 @@ Return ONLY a concise, human-readable clinical reasoning paragraph explaining wh
             return await generate_text(system_prompt, user_prompt, max_output_tokens=200, temperature=0.2)
         except GeminiNotConfiguredError:
             return "AI Explanation unavailable. (GEMINI_API_KEY not configured)"
-        except GeminiUpstreamError:
+        except GeminiUpstreamError as exc:
+            logger.info("Fusion AI explanation unavailable: category=%s retryable=%s", exc.category, exc.retryable)
             return "Failed to generate AI reasoning due to API error."
         except Exception:
             return "Failed to generate clinical reasoning."

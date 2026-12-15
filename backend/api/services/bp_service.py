@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, status
@@ -42,7 +42,9 @@ from api.models.database.models import (
 from api.models.schemas import BpEntryRequest, BpEntryResponse, HealthStatus
 from api.services.fusion_engine import fusion_engine
 from api.services.prediction_service import prediction_service
+from api.services.hourly_aggregation_service import hourly_aggregation_service
 from api.services.realtime import realtime_manager
+from api.services.vital_serialization import serialize_vital
 
 logger = logging.getLogger(__name__)
 
@@ -93,21 +95,8 @@ def classify_bp(systolic: float, diastolic: float) -> str:
 
 
 def _serialize_vital(vital: VitalSigns) -> Dict[str, Any]:
-    """Shape a VitalSigns row the way the Flutter realtime handler expects."""
-    return {
-        "id": vital.id,
-        "patient_id": vital.patient_id,
-        "device_id": vital.device_id,
-        "heart_rate": vital.heart_rate,
-        "spo2": vital.spo2,
-        "temperature": vital.temperature,
-        "systolic_bp": vital.systolic_bp,
-        "diastolic_bp": vital.diastolic_bp,
-        "respiratory_rate": vital.respiratory_rate,
-        "bp_source": vital.bp_source.value if vital.bp_source else None,
-        "timestamp": vital.timestamp.isoformat() if vital.timestamp else None,
-        "status": vital.status.value if vital.status else None,
-    }
+    """Shape a VitalSigns row using the shared canonical vital serializer."""
+    return serialize_vital(vital)
 
 
 def _ensure_device(db: Session, patient_id: str, device_id: Optional[str]) -> Device:
@@ -189,7 +178,9 @@ class BpEntryService:
                 detail=f"Patient {patient_id} not found",
             )
 
-        measured_at = entry.measured_at or datetime.utcnow()
+        measured_at = entry.measured_at or datetime.now(timezone.utc).replace(tzinfo=None)
+        if measured_at.tzinfo is not None:
+            measured_at = measured_at.astimezone(timezone.utc).replace(tzinfo=None)
         window_start = measured_at - timedelta(minutes=entry.attach_window_minutes)
         db_bp_source = DBBpSource(entry.bp_source.value)
 
@@ -272,28 +263,26 @@ class BpEntryService:
         canonical = fusion_engine.create_canonical_feature_vector(patient, vital_row)
         deterministic = fusion_engine.evaluate_deterministic_rules(canonical)
 
-        history_rows = (
-            db.query(VitalSigns)
-            .filter(VitalSigns.patient_id == patient_id)
-            .order_by(VitalSigns.timestamp.desc())
-            .limit(60)
-            .all()
+        db.flush()
+        device = (
+            db.query(Device)
+            .filter(Device.device_id == vital_row.device_id)
+            .first()
+            if vital_row.device_id
+            else None
         )
-        history = [
-            {
-                "heart_rate": row.heart_rate,
-                "spo2": row.spo2,
-                "temperature": row.temperature,
-                # None is intentional: PredictionService imputes it with the
-                # training medians and flags it as missing. Substituting 120/80
-                # here would fabricate a normal reading.
-                "systolic_bp": row.systolic_bp,
-                "diastolic_bp": row.diastolic_bp,
-            }
-            for row in reversed(history_rows)
-        ]
-
-        ml_prediction = prediction_service.predict_risk(history)
+        ml_prediction = (
+            hourly_aggregation_service.process_completed_hours(
+                db=db,
+                device=device,
+                patient_id=patient_id,
+                through_time=datetime.now(timezone.utc).replace(tzinfo=None),
+                predictor=prediction_service,
+                changed_timestamp=vital_row.timestamp,
+            )
+            if device
+            else None
+        )
         fused = fusion_engine.fuse_risk(deterministic, ml_prediction)
 
         vital_row.status = _STATUS_MAP.get(fused["final_risk_level"], DBHealthStatus.NORMAL)
@@ -315,7 +304,11 @@ class BpEntryService:
         await realtime_manager.broadcast_patient(
             patient_id,
             "patient.vitals.created",
-            {"vital": _serialize_vital(vital_row)},
+            {
+                "vital": serialize_vital(vital_row),
+                "device_id": vital_row.device_id,
+                "fused_decision": fused,
+            },
         )
         await realtime_manager.broadcast_patient(
             patient_id,

@@ -124,8 +124,8 @@ cp .env.example .env.local
 
 Edit .env.local with your backend server details:
 
-VITE_API_BASE_URL=http://localhost:5000  
-VITE_WS_BASE_URL=ws://localhost:5000
+VITE_API_BASE_URL=http://localhost:5000/api/v1
+VITE_WS_URL=ws://localhost:5000
 
 ### Development
 
@@ -549,7 +549,7 @@ Landing Page (/)
 ```env
 # API Configuration
 VITE_API_BASE_URL=http://localhost:5000/api/v1
-VITE_WS_URL=ws://localhost:5000/ws
+VITE_WS_URL=ws://localhost:5000
 
 # Feature Flags
 VITE_USE_MOCK_DATA=true           # Enable mock data
@@ -558,6 +558,14 @@ VITE_POLLING_INTERVAL=5000        # Polling interval (ms)
 # Development
 VITE_DEBUG_MODE=true
 ```
+
+For Netlify production, set `VITE_API_BASE_URL` to the HTTPS API base (ending in
+`/api/v1`) and `VITE_WS_URL` to the secure WebSocket origin (`wss://...`, with
+no `/ws` path). The frontend defaults to same-origin paths in production if
+these variables are not set, but those defaults require same-origin API and
+WebSocket proxies. For this deployment, configure both variables to the
+CloudFront HTTPS/WSS origin. These `VITE_` values are public; never put API
+provider or email credentials in them.
 
 ## 🧪 Development
 
@@ -595,8 +603,16 @@ vercel
 ```
 
 ### Deploy to Netlify
+
+The repository-root `netlify.toml` builds `frontend/web-app`, publishes its
+`dist` directory, and enables SPA route fallback. Connect the GitHub repository
+and deploy the intended branch from the Netlify project. Set the production
+environment variables above in the Netlify project settings; keep AI and email
+secrets in the backend server environment, not in the frontend.
+
+For a linked local Netlify CLI:
 ```bash
-netlify deploy --prod
+netlify deploy --prod --build
 ```
 
 ## 🔮 Future Enhancements
