@@ -562,7 +562,9 @@ VITE_DEBUG_MODE=true
 For Netlify production, set `VITE_API_BASE_URL` to the HTTPS API base (ending in
 `/api/v1`) and `VITE_WS_URL` to the secure WebSocket origin (`wss://...`, with
 no `/ws` path). The frontend defaults to same-origin paths in production if
-these variables are not set. These `VITE_` values are public; never put API
+these variables are not set, but those defaults require same-origin API and
+WebSocket proxies. For this deployment, configure both variables to the
+CloudFront HTTPS/WSS origin. These `VITE_` values are public; never put API
 provider or email credentials in them.
 
 ## 🧪 Development
