@@ -310,6 +310,11 @@ Configuration is managed through environment variables in the .env file. Key set
 
 **GEMINI_MODEL**: Gemini model name to use
 
+**EMAILJS_SERVICE_ID**, **EMAILJS_TEMPLATE_ID**, **EMAILJS_PUBLIC_KEY**, and
+**EMAILJS_PRIVATE_KEY**: EmailJS delivery configuration. Keep the private key
+and AI provider keys in backend secrets only; never place them in frontend or
+Netlify variables.
+
 ### Machine Learning
 
 **LSTM_MODEL_PATH**: Path to trained LSTM model file
