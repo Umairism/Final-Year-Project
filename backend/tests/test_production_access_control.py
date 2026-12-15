@@ -29,6 +29,7 @@ from api.config import get_settings
 from api.models.database import Base, get_db, User, Patient, Device, VitalSigns, DeviceType
 from api.models.database.models import BpSource as DBBpSource, HealthStatus as DBHealthStatus
 from api.services.auth_service import create_access_token, hash_password
+from api.services.hourly_aggregation_service import hourly_aggregation_service
 from api.services.telemetry_service import hash_api_key
 
 TEST_DB_URL = "sqlite:///./_access_control_test.db"
@@ -323,7 +324,7 @@ def test_websocket_1008_isolation(tokens):
     assert exc_no_token.value.code == 1008
 
 
-def test_full_proof_telemetry_post_to_own_patient_ws_delivery(tokens):
+def test_full_proof_telemetry_post_to_own_patient_ws_delivery(tokens, monkeypatch):
     """
     Full Proof:
     1. Subscribed own-patient WebSocket connects to /ws/patients/P_ALPHA.
@@ -334,6 +335,27 @@ def test_full_proof_telemetry_post_to_own_patient_ws_delivery(tokens):
     """
     client = TestClient(app)
     headers_a = {"Authorization": f"Bearer {tokens['a']}"}
+    aggregation_calls = []
+
+    def record_hourly_aggregation(**kwargs):
+        aggregation_calls.append(
+            {
+                "device_type": kwargs["device"].device_type,
+                "patient_id": kwargs["patient_id"],
+            }
+        )
+        return {
+            "predicted_class": "normal",
+            "probability": 0.8,
+            "model_version": "v1.2.0",
+            "full_probability_distribution": {"normal": 0.8},
+        }
+
+    monkeypatch.setattr(
+        hourly_aggregation_service,
+        "process_completed_hours",
+        record_hourly_aggregation,
+    )
 
     with client.websocket_connect(f"/ws/patients/P_ALPHA?token={tokens['a']}") as ws:
         # Send ESP32-shaped telemetry POST
@@ -355,6 +377,9 @@ def test_full_proof_telemetry_post_to_own_patient_ws_delivery(tokens):
 
         post_resp = client.post("/api/v1/telemetry", json=telemetry_payload, headers=telemetry_headers)
         assert post_resp.status_code == 201, f"POST failed: {post_resp.text}"
+        assert len(aggregation_calls) == 1
+        assert aggregation_calls[0]["device_type"] == DeviceType.IOT_HARDWARE
+        assert aggregation_calls[0]["patient_id"] == "P_ALPHA"
         post_data = post_resp.json()
         assert post_data["success"] is True
         created_vital_id = post_data["vital_id"]

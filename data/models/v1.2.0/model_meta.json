@@ -1,0 +1,536 @@
+{
+  "model_version": "v1.2.0",
+  "timestamp": "2026-12-08T23:22:22",
+  "notebook_build": "v7.2.0-repair-2026-12-08",
+  "data_file": "/content/Dataset.csv",
+  "source": "PhysioNet/CinC Challenge 2019 v1.0.0 (CC BY 4.0)",
+  "environment": {
+    "tensorflow": "2.21.0",
+    "scikit_learn": "1.6.1",
+    "numpy": "2.4.6",
+    "pandas": "2.2.3"
+  },
+  "architecture": "lstm",
+  "preset": "medium",
+  "params": 124931,
+  "sequence_length": 24,
+  "horizon_hours": 6,
+  "feature_order": [
+    "HR",
+    "O2Sat",
+    "Temp",
+    "SBP",
+    "DBP"
+  ],
+  "class_names": [
+    "normal",
+    "warning",
+    "critical"
+  ],
+  "channel_layout": [
+    "values_scaled(5)",
+    "hours_since_measured/age_cap(5)"
+  ],
+  "n_input_features": 10,
+  "include_missing_indicators": false,
+  "include_age_channels": true,
+  "label_scheme": "future_window_max_severity_observed_values_only",
+  "imputation": {
+    "strategy": "forward_fill_then_training_median",
+    "ffill_limit_hours": 6,
+    "age_cap_hours": 24,
+    "history_hours_required": 48,
+    "medians": {
+      "HR": 84.0,
+      "O2Sat": 98.0,
+      "Temp": 36.900001525878906,
+      "SBP": 122.0,
+      "DBP": 62.0
+    }
+  },
+  "split": {
+    "tag": "seq24-hz6-seed42-70-15-15",
+    "ratios": {
+      "train": 0.7,
+      "val": 0.15,
+      "test": 0.15
+    },
+    "stratified_by_patient_max_class": true,
+    "fingerprint_sha256": "15cfbaba877d0b2ec7be846305fdf2f9850aed6851d439a1fbabf191e447faae",
+    "file": "splits/seq24-hz6-seed42-70-15-15.json",
+    "n_patients": {
+      "train": 18573,
+      "val": 3980,
+      "test": 3981
+    }
+  },
+  "cohort_audit": {
+    "used": {
+      "patients": 26534,
+      "sepsis_pos": 1653,
+      "hours": 1271434
+    },
+    "too_short": {
+      "patients": 13716,
+      "sepsis_pos": 1277,
+      "hours": 277240
+    },
+    "low_coverage": {
+      "patients": 25,
+      "sepsis_pos": 1,
+      "hours": 1012
+    },
+    "no_future_labels": {
+      "patients": 61,
+      "sepsis_pos": 1,
+      "hours": 2524
+    }
+  },
+  "training": {
+    "batch": 512,
+    "epochs_max": 30,
+    "epochs_run": 9,
+    "best_epoch": 4,
+    "learning_rate": 0.001,
+    "class_weight_power": 0.5,
+    "train_stride": 1
+  },
+  "decision_rule": {
+    "class_scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "note": "multiply predicted probabilities by class_scale, then argmax"
+  },
+  "fusion": {
+    "deterministic_weight": 0.0,
+    "selected_on": "validation",
+    "note": "test set was never used to choose this weight"
+  },
+  "data": {
+    "train_windows": 350351,
+    "val_windows": 74663,
+    "test_windows": 73323,
+    "train_patients": 18573,
+    "val_patients": 3980,
+    "test_patients": 3981
+  },
+  "metrics": {
+    "val_accuracy_best_epoch": 0.6438664197921753,
+    "train_val_gap_best_epoch": -0.005212604999542236,
+    "test_accuracy": 0.6399219890075419,
+    "test_balanced_accuracy": 0.5921997985501445,
+    "test_macro_f1": 0.5980970924828296,
+    "test_weighted_f1": 0.635508097306633,
+    "test_auprc_critical": 0.5545878341975184,
+    "reliability_curve_png": "/kaggle/working/healsense/v1.2.0-R1-csv-lstm-medium-none-cw0.5-ratio0.8-seed42/reliability_critical.png",
+    "evaluation": {
+      "notebook_build": "v7.2.0-repair-2026-12-08",
+      "run_name": "v1.2.0-R1-csv-lstm-medium-none-cw0.5-ratio0.8-seed42",
+      "architecture": "lstm",
+      "preset": "medium",
+      "balance_strategy": "none",
+      "class_weight_power": 0.5,
+      "synthetic_target_ratio": 0.8,
+      "class_scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "deterministic_weight_selected_on_validation": 0.0,
+      "fusion_selected_on": "validation only",
+      "split": {
+        "tag": "seq24-hz6-seed42-70-15-15",
+        "ratios": {
+          "train": 0.7,
+          "val": 0.15,
+          "test": 0.15
+        },
+        "fingerprint": "15cfbaba877d0b2ec7be846305fdf2f9850aed6851d439a1fbabf191e447faae",
+        "file": "splits/seq24-hz6-seed42-70-15-15.json"
+      },
+      "channels": {
+        "layout": [
+          "values_scaled(5)",
+          "hours_since_measured/age_cap(5)"
+        ],
+        "n_channels": 10
+      },
+      "class_counts": {
+        "real_train": {
+          "normal": 172872,
+          "warning": 119206,
+          "critical": 58273
+        },
+        "synthetic_or_duplicated_train": {
+          "normal": 0,
+          "warning": 0,
+          "critical": 0
+        },
+        "final_train": {
+          "normal": 172872,
+          "warning": 119206,
+          "critical": 58273
+        },
+        "validation_real_only": {
+          "normal": 37414,
+          "warning": 24646,
+          "critical": 12603
+        },
+        "test_real_only": {
+          "normal": 36420,
+          "warning": 24217,
+          "critical": 12686
+        }
+      },
+      "validation": {
+        "accuracy": 0.6438664398698151,
+        "balanced_accuracy": 0.5896616706974497,
+        "macro_f1": 0.5970860388862231,
+        "weighted_f1": 0.638385231765265,
+        "critical_recall": 0.45560580814091883,
+        "per_class": {
+          "normal": {
+            "precision": 0.7107550707346173,
+            "recall": 0.7801892339765863,
+            "f1": 0.7438553572111157,
+            "support": 37414
+          },
+          "warning": {
+            "precision": 0.5695154719597816,
+            "recall": 0.5331899699748438,
+            "f1": 0.5507544006705783,
+            "support": 24646
+          },
+          "critical": {
+            "precision": 0.5458174904942966,
+            "recall": 0.45560580814091883,
+            "f1": 0.49664835877697533,
+            "support": 12603
+          }
+        },
+        "confusion_matrix": [
+          [
+            29190,
+            6230,
+            1994
+          ],
+          [
+            8721,
+            13141,
+            2784
+          ],
+          [
+            3158,
+            3703,
+            5742
+          ]
+        ],
+        "auroc_macro_ovr": 0.7896719901053073,
+        "auprc_per_class": {
+          "normal": 0.7871782447184016,
+          "warning": 0.5929760040385983,
+          "critical": 0.5484992141144209
+        },
+        "auprc_critical": 0.5484992141144209
+      },
+      "test": {
+        "accuracy": 0.6399219890075419,
+        "balanced_accuracy": 0.5921997985501445,
+        "macro_f1": 0.5980970924828296,
+        "weighted_f1": 0.635508097306633,
+        "critical_recall": 0.47643071102002205,
+        "per_class": {
+          "normal": {
+            "precision": 0.7099756814266897,
+            "recall": 0.7695496979681493,
+            "f1": 0.7385632971434595,
+            "support": 36420
+          },
+          "warning": {
+            "precision": 0.5641408376503644,
+            "recall": 0.530618986662262,
+            "f1": 0.5468666879455261,
+            "support": 24217
+          },
+          "critical": {
+            "precision": 0.5460294516216461,
+            "recall": 0.47643071102002205,
+            "f1": 0.5088612923595033,
+            "support": 12686
+          }
+        },
+        "confusion_matrix": [
+          [
+            28027,
+            6263,
+            2130
+          ],
+          [
+            8472,
+            12850,
+            2895
+          ],
+          [
+            2977,
+            3665,
+            6044
+          ]
+        ],
+        "auroc_macro_ovr": 0.7850678296988983,
+        "auprc_per_class": {
+          "normal": 0.7780871282888998,
+          "warning": 0.5767465469484193,
+          "critical": 0.5545878341975184
+        },
+        "auprc_critical": 0.5545878341975184
+      },
+      "test_untuned_argmax": {
+        "accuracy": 0.6399219890075419,
+        "balanced_accuracy": 0.5921997985501445,
+        "macro_f1": 0.5980970924828296,
+        "weighted_f1": 0.635508097306633,
+        "critical_recall": 0.47643071102002205,
+        "per_class": {
+          "normal": {
+            "precision": 0.7099756814266897,
+            "recall": 0.7695496979681493,
+            "f1": 0.7385632971434595,
+            "support": 36420
+          },
+          "warning": {
+            "precision": 0.5641408376503644,
+            "recall": 0.530618986662262,
+            "f1": 0.5468666879455261,
+            "support": 24217
+          },
+          "critical": {
+            "precision": 0.5460294516216461,
+            "recall": 0.47643071102002205,
+            "f1": 0.5088612923595033,
+            "support": 12686
+          }
+        },
+        "confusion_matrix": [
+          [
+            28027,
+            6263,
+            2130
+          ],
+          [
+            8472,
+            12850,
+            2895
+          ],
+          [
+            2977,
+            3665,
+            6044
+          ]
+        ],
+        "auroc_macro_ovr": 0.7850678296988983,
+        "auprc_per_class": {
+          "normal": 0.7780871282888998,
+          "warning": 0.5767465469484193,
+          "critical": 0.5545878341975184
+        },
+        "auprc_critical": 0.5545878341975184
+      },
+      "test_persistence_baseline": {
+        "accuracy": 0.6062899772240634,
+        "balanced_accuracy": 0.4929817177039324,
+        "macro_f1": 0.49761691092817933,
+        "critical_recall": 0.21362131483525146
+      },
+      "skip_audit": {
+        "used": {
+          "patients": 26534,
+          "sepsis_pos": 1653,
+          "hours": 1271434
+        },
+        "too_short": {
+          "patients": 13716,
+          "sepsis_pos": 1277,
+          "hours": 277240
+        },
+        "low_coverage": {
+          "patients": 25,
+          "sepsis_pos": 1,
+          "hours": 1012
+        },
+        "no_future_labels": {
+          "patients": 61,
+          "sepsis_pos": 1,
+          "hours": 2524
+        }
+      },
+      "calibration": {
+        "validation": {
+          "brier_multiclass": 0.47410164725577597,
+          "ece_critical_ovr": 0.05203246612957438,
+          "ece_top_label": 0.03320411958121009,
+          "mean_confidence": 0.6106622815132141,
+          "accuracy": 0.6438664398698151,
+          "bins": 10
+        },
+        "test": {
+          "brier_multiclass": 0.4809554373235359,
+          "ece_critical_ovr": 0.05375027166311128,
+          "ece_top_label": 0.030596351018083435,
+          "mean_confidence": 0.6093255877494812,
+          "accuracy": 0.6399219890075419,
+          "bins": 10
+        }
+      },
+      "early_warning_capture": {
+        "unfiltered_windows": 6430,
+        "all_vitals_observed_windows": 1757,
+        "capture_filtered": 0.5793966989186112,
+        "capture_unfiltered": 0.5581648522550544
+      },
+      "bootstrap": {
+        "cluster": "patient",
+        "n_draws": 1000,
+        "test_patients": 3981,
+        "test_windows": 73323,
+        "accuracy": {
+          "point": 0.6399219890075419,
+          "lo": 0.6306586904166995,
+          "hi": 0.6490796621196545,
+          "n_boot": 1000
+        },
+        "balanced_accuracy": {
+          "point": 0.5921997985501445,
+          "lo": 0.5816909447578549,
+          "hi": 0.6030445065470569,
+          "n_boot": 1000
+        },
+        "macro_f1": {
+          "point": 0.5980970924828296,
+          "lo": 0.5875991121002931,
+          "hi": 0.6089409907936916,
+          "n_boot": 1000
+        },
+        "critical_recall": {
+          "point": 0.47643071102002205,
+          "lo": 0.44396245390027805,
+          "hi": 0.5077795761220473,
+          "n_boot": 1000
+        },
+        "critical_auprc": {
+          "point": 0.5545878341975184,
+          "lo": 0.5203826272970747,
+          "hi": 0.5859029348967671,
+          "n_boot": 1000
+        },
+        "delta_vs_persistence_macro_f1": {
+          "point": 0.10048018155465027,
+          "lo": 0.09322111405766302,
+          "hi": 0.1077968760299312
+        },
+        "delta_vs_persistence_critical_recall": {
+          "point": 0.2628093961847706,
+          "lo": 0.2430221174476726,
+          "hi": 0.2818603219788355
+        }
+      },
+      "test_gbm_baseline": {
+        "accuracy": 0.6340711645731899,
+        "balanced_accuracy": 0.5859600223784739,
+        "macro_f1": 0.5923540450575736,
+        "weighted_f1": 0.6307408476533731,
+        "critical_recall": 0.45546271480372064,
+        "per_class": {
+          "normal": {
+            "precision": 0.7110060769750168,
+            "recall": 0.7517298187808896,
+            "f1": 0.7308010570429491,
+            "support": 36420
+          },
+          "warning": {
+            "precision": 0.5522839276100551,
+            "recall": 0.5506875335508115,
+            "f1": 0.5514845753039451,
+            "support": 24217
+          },
+          "critical": {
+            "precision": 0.5415182755388941,
+            "recall": 0.45546271480372064,
+            "f1": 0.49477650282582636,
+            "support": 12686
+          }
+        },
+        "confusion_matrix": [
+          [
+            27378,
+            6975,
+            2067
+          ],
+          [
+            8056,
+            13336,
+            2825
+          ],
+          [
+            3072,
+            3836,
+            5778
+          ]
+        ],
+        "auroc_macro_ovr": 0.780365225205342,
+        "auprc_per_class": {
+          "normal": 0.7733780759913711,
+          "warning": 0.5805183686995891,
+          "critical": 0.541433544314158
+        },
+        "auprc_critical": 0.541433544314158
+      }
+    }
+  },
+  "class_balance": {
+    "strategy": "none",
+    "synthetic_target_ratio": 0.8,
+    "synthetic_max_per_original": 3,
+    "synthetic_jitter": {
+      "HR": 2.0,
+      "O2Sat": 0.5,
+      "Temp": 0.15,
+      "SBP": 3.0,
+      "DBP": 2.0
+    },
+    "real_train_counts": {
+      "normal": 172872,
+      "warning": 119206,
+      "critical": 58273
+    },
+    "synthetic_or_duplicated_counts": {
+      "normal": 0,
+      "warning": 0,
+      "critical": 0
+    },
+    "final_train_counts": {
+      "normal": 172872,
+      "warning": 119206,
+      "critical": 58273
+    },
+    "validation_counts_real_only": {
+      "normal": 37414,
+      "warning": 24646,
+      "critical": 12603
+    },
+    "test_counts_real_only": {
+      "normal": 36420,
+      "warning": 24217,
+      "critical": 12686
+    },
+    "scaler_and_medians_fit_on": "real training windows only"
+  },
+  "known_limitations": [
+    "Labels are rules-derived future-window proxies, not clinical outcome labels.",
+    "Labels depend on whether a vital was measured at all; observation intensity is itself a clinical signal.",
+    "Inputs are forward-filled for at most ffill_limit hours; older gaps are median-imputed and stay flagged by the age channel.",
+    "class_scale and the fusion weight were tuned on the validation split; test was evaluated once, without tuning.",
+    "Optional balancing used training windows only; validation and test contain real windows only."
+  ]
+}

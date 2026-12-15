@@ -1,7 +1,15 @@
 // API Configuration
+const isDevelopment = import.meta.env.DEV;
+const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim();
+const configuredWsUrl = import.meta.env.VITE_WS_URL?.trim();
+
 export const API_CONFIG = {
-  baseUrl: import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1',
-  wsUrl: import.meta.env.VITE_WS_URL || 'ws://localhost:5000',
+  baseUrl: (configuredApiBaseUrl || (isDevelopment
+    ? 'http://localhost:5000/api/v1'
+    : `${window.location.origin}/api/v1`)).replace(/\/+$/, ''),
+  wsUrl: (configuredWsUrl || (isDevelopment
+    ? 'ws://localhost:5000'
+    : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`)).replace(/\/+$/, ''),
   pollingInterval: Number(import.meta.env.VITE_POLLING_INTERVAL) || 5000,
   useMockData: import.meta.env.VITE_USE_MOCK_DATA === 'true',
 };

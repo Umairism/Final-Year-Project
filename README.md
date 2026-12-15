@@ -13,7 +13,7 @@ healsense/
 ├── backend/                     # FastAPI backend + ML inference
 │   ├── api/                     #   Routes, services, models, schemas
 │   │   ├── routes/              #   Endpoint handlers
-│   │   ├── services/            #   fusion_engine, prediction_service, telemetry
+│   │   ├── services/            #   fusion, hourly aggregation, prediction, telemetry
 │   │   └── models/              #   SQLAlchemy ORM + Pydantic schemas
 │   ├── ml/                      #   Training evaluation scripts
 │   │   └── evaluate_model.py    #   Real evaluation (requires trained model)
@@ -37,7 +37,7 @@ healsense/
 │
 ├── data/                        # Dataset directory (not committed)
 │   ├── raw/                     #   Downloaded datasets
-│   ├── models/                  #   Trained model artifacts (v1.0.2/)
+│   ├── models/                  #   Trained model artifacts (v1.2.0/)
 │   └── processed/               #   Preprocessed outputs
 │
 ├── docs/                        # All documentation (see docs/README.md)
@@ -68,19 +68,24 @@ Telemetry Input (ESP32 / Mobile / Manual)
          │
          ▼
 ┌─────────────────────────┐
-│  Layer 1: Canonical     │  Normalises all inputs into standard schema
+│  Layer 1: Telemetry     │  Stores raw readings and normalises input fields
 │  Feature Vector         │  (heart_rate, spo2, temp, systolic, diastolic)
 └────────────┬────────────┘
              │
+             ▼
+       Completed hourly buckets
+       (mean HR/SpO₂/temp; latest BP;
+        empty hours retained for staleness)
+             │
 ┌────────────▼────────────┐
 │  Layer 2: Deterministic │  WHO/clinical thresholds — ABSOLUTE OVERRIDE
-│  Rules Engine           │  SpO2<92 → CRITICAL | HR>150 → CRITICAL
+│  Rules Engine           │  Evaluated on each incoming reading
 └────────────┬────────────┘  BP≥180/120 → CRITICAL
              │
 ┌────────────▼────────────┐
 │  Layer 3: LSTM Risk     │  Probabilistic temporal pattern recognition
-│  Prediction             │  Input: 60-reading sliding window (5 features)
-└────────────┬────────────┘  Requires: data/models/v1.0.2/lstm_best.h5
+│  Prediction             │  Input: 24 hourly steps × 10 value/age channels
+└────────────┬────────────┘  48 completed hourly buckets required; v1.2.0
              │
 ┌────────────▼────────────┐
 │  Layer 4: Fusion Engine │  det×0.6 + ml×0.4 | CRITICAL is non-negotiable
@@ -105,13 +110,21 @@ cp .env.example .env          # fill in GEMINI_API_KEY, DATABASE_URL
 python run.py
 ```
 
-### 2. Train the LSTM (first time)
-```bash
-# Download Human Vital Signs 2024 from Kaggle → data/raw/kaggle_health_data/
-python scripts/preprocess_kaggle_vitals.py   # converts to canonical format
-python scripts/train_model.py                # trains → data/models/v1.0.2/
-cd backend && python ml/evaluate_model.py    # generates real metrics
-```
+### 2. Model artifacts and telemetry cadence
+
+The backend uses the packaged `data/models/v1.2.0/` artifacts; no model training
+is needed to start the application. The ESP32's raw readings remain in
+`vital_signs`, while the backend creates completed hourly buckets for the LSTM.
+It averages heart rate, SpO₂, and temperature, carries forward the latest
+measured blood-pressure values within each hour, and records empty hours so the
+model can represent measurement staleness. The model requires 48 hourly buckets
+of context and predicts from the latest 24 steps. Live deterministic safety
+rules still evaluate each incoming reading.
+
+The older `scripts/train_model.py` pipeline targets v1.0.2 and does not recreate
+the v1.2.0 preprocessing contract. Model labels are rules-derived proxies, not
+validated clinical outcomes; this build is for research/demo use, not clinical
+decision-making.
 
 ### 3. Frontend Setup
 ```bash
