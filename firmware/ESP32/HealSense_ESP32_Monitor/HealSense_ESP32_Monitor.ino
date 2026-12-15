@@ -104,7 +104,10 @@ struct WifiNetworkProfile {
 static const WifiNetworkProfile WIFI_NETWORKS[] = {
   {"HOTSPOT", "YOUR_HOTSPOT_SSID", "YOUR_HOTSPOT_PASSWORD",
    WifiAuthType::PERSONAL, nullptr, nullptr, nullptr, nullptr, nullptr},
-  {"EDUROAM", "YOUR_EDUROAM_SSID", nullptr,
+  {"EDUROAM1", "YOUR_EDUROAM_SSID_CASE_A", nullptr,
+   WifiAuthType::PEAP_MSCHAPV2, "YOUR_OUTER_IDENTITY", "YOUR_USERNAME",
+   "YOUR_PASSWORD", "YOUR_RADIUS_SERVER_DOMAIN", nullptr},
+  {"EDUROAM2", "YOUR_EDUROAM_SSID_CASE_B", nullptr,
    WifiAuthType::PEAP_MSCHAPV2, "YOUR_OUTER_IDENTITY", "YOUR_USERNAME",
    "YOUR_PASSWORD", "YOUR_RADIUS_SERVER_DOMAIN", nullptr},
   {"BACKUP", "YOUR_BACKUP_SSID", "YOUR_BACKUP_PASSWORD",
@@ -236,6 +239,8 @@ static const size_t WIFI_PROFILE_COUNT =
 bool wifiConfigured = false;
 bool wifiAttemptActive = false;
 bool wifiWasConnected = false;
+volatile bool wifiDisconnectReasonAvailable = false;
+volatile uint8_t wifiDisconnectReason = 0;
 uint8_t wifiNextProfileIndex = 0;
 uint8_t wifiAttemptProfileIndex = 0;
 uint32_t wifiAttemptStartedMs = 0;
@@ -309,9 +314,11 @@ const char* netStatusText() {
 #if ENABLE_WIFI_UPLOAD
   if (!wifiConfigured) return "NO WIFI";
   if (WiFi.status() == WL_CONNECTED && activeWifiProfile) {
-    static char connectedText[16];
-    snprintf(connectedText, sizeof(connectedText), "OK %s",
-             activeWifiProfile->label ? activeWifiProfile->label : "WIFI");
+    static char connectedText[12];
+    const char* ssid = activeWifiProfile->ssid
+                           ? activeWifiProfile->ssid
+                           : "WIFI";
+    snprintf(connectedText, sizeof(connectedText), "%.11s", ssid);
     return connectedText;
   }
   if (wifiAttemptActive) {
@@ -938,6 +945,32 @@ size_t configuredProfileCount() {
   return count;
 }
 
+void recordWifiDisconnect(WiFiEvent_t event, WiFiEventInfo_t info) {
+  if (event != ARDUINO_EVENT_WIFI_STA_DISCONNECTED) return;
+  const uint8_t reason = info.wifi_sta_disconnected.reason;
+  if (reason == WIFI_REASON_ASSOC_LEAVE) return;
+  wifiDisconnectReason = reason;
+  wifiDisconnectReasonAvailable = true;
+}
+
+const char* wifiDisconnectReasonName(uint8_t reason) {
+  switch (reason) {
+    case WIFI_REASON_NO_AP_FOUND: return "NO_AP_FOUND";
+    case WIFI_REASON_AUTH_FAIL: return "AUTH_FAIL";
+    case WIFI_REASON_ASSOC_FAIL: return "ASSOC_FAIL";
+    case WIFI_REASON_HANDSHAKE_TIMEOUT: return "HANDSHAKE_TIMEOUT";
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: return "4WAY_HANDSHAKE_TIMEOUT";
+    case WIFI_REASON_BEACON_TIMEOUT: return "BEACON_TIMEOUT";
+    case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
+      return "NO_AP_COMPATIBLE_SECURITY";
+    case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
+      return "NO_AP_AUTHMODE";
+    case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD:
+      return "NO_AP_RSSI";
+    default: return "OTHER";
+  }
+}
+
 bool startWifiProfile(const WifiNetworkProfile& profile) {
   WiFi.disconnect(false, 0);
 
@@ -994,6 +1027,7 @@ void startNextWifiProfile() {
 
     activeWifiProfile = &profile;
     wifiAttemptProfileIndex = index;
+    wifiDisconnectReasonAvailable = false;
     Serial.printf("[WIFI] Trying profile %u/%u (%s).\n",
                   (unsigned)(index + 1), (unsigned)WIFI_PROFILE_COUNT,
                   profile.label ? profile.label : "network");
@@ -1042,6 +1076,14 @@ void serviceWiFi() {
     Serial.printf("[WIFI] Timed out on profile %s.\n",
                   activeWifiProfile && activeWifiProfile->label
                       ? activeWifiProfile->label : "network");
+    if (wifiDisconnectReasonAvailable) {
+      const uint8_t reason = wifiDisconnectReason;
+      Serial.printf("[WIFI] Disconnect reason %u (%s).\n",
+                    (unsigned)reason, wifiDisconnectReasonName(reason));
+    } else {
+      Serial.printf("[WIFI] No disconnect reason; status=%d.\n",
+                    (int)WiFi.status());
+    }
     wifiAttemptActive = false;
     WiFi.disconnect(false, 0);
     wifiRetryAtMs = now + WIFI_RETRY_DELAY_MS;
@@ -1069,6 +1111,7 @@ void setupWiFiManager() {
     refreshWifiHeader();
     return;
   }
+  WiFi.onEvent(recordWifiDisconnect, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   wifiRetryAtMs = millis();
   serviceWiFi();
 }

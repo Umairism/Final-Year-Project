@@ -1,6 +1,7 @@
 /**
  * Copy to healsense_local_config.h in this sketch directory.
  * The destination is ignored by Git; keep Wi-Fi/device secrets there.
+ * SSID values are matched literally; do not pad them with leading or trailing spaces.
  *
  * Requires Arduino-ESP32 3.2+ for domain-validated PEAP/MSCHAPv2.
  * A null enterprise CA uses the ESP-IDF default certificate bundle.
